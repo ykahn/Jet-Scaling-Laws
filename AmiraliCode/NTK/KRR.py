@@ -81,10 +81,10 @@ def train_labels(L, y_train):
 
 
 def test_errors(L, X_train, X_test, P_array, target, z=None, y_test=None, depth=4):
-    """Each test event's error at the training sizes P' in P_array: shape (len(P_array), n).
-    target "thrust": f_P'(x_i) - y_i, f_P'(x_i) = sum_{a <= P'} w_a(x_i) z_a (needs z and y_test);
-    target "K-random": K(x_i, x_i) - sum_{a <= P'} w_a(x_i)^2, the expected squared error of a random
-    target drawn with covariance K.
+    """Each test event's squared error at the training sizes P' in P_array: shape (len(P_array), n).
+    target "thrust": (f_P'(x_i) - y_i)^2, f_P'(x_i) = sum_{a <= P'} w_a(x_i) z_a (needs z and y_test);
+    target "K-random": K(x_i, x_i) - sum_{a <= P'} w_a(x_i)^2, the squared error averaged over random
+    targets drawn with covariance K.
 
     x_i: rows of X_test (n), y_test their centred labels; w(x_i) = L^{-1} k(x_i), k_a(x_i) = K(x_i, x_a),
     x_a: rows of X_train. Each sum over a is built up in steps: at each P', the terms of the training
@@ -100,9 +100,11 @@ def test_errors(L, X_train, X_test, P_array, target, z=None, y_test=None, depth=
         Wj = W[start:stop]
         if target == "thrust":
             total += z[start:stop] @ Wj
-            err[j] = total - y_test
+            err[j] = (total - y_test) ** 2
         elif target == "K-random":
             total += np.einsum("ai,ai->i", Wj, Wj)
             err[j] = Kxx - total
+            # >= 0 in exact math; in float64 it may dip below 0 by its rounding, at most P' EPS K(x_i, x_i)
+            assert (err[j] > -stop * EPS * Kxx).all(), f"K-random error < 0 beyond rounding at P' = {stop}"
         start = stop
     return err
