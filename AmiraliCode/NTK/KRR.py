@@ -1,3 +1,7 @@
+import numpy as np
+
+from NTK_spectrum import N_STD, standardizer
+
 P_MAX, N_TEST, RUNS = 100_000, 200_000, 10
 
 
@@ -9,3 +13,18 @@ def krr_rows(r):
     """
     start = r * (P_MAX + N_TEST)
     return slice(start, start + P_MAX), slice(start + P_MAX, start + P_MAX + N_TEST)
+
+
+def KRRrun_inputFeatures(feature_path, std_path, r):
+    """The inputs of KRR run r, its training and its test events from the KRR feature file at
+    feature_path: two arrays.
+
+    Each column is shifted and scaled by its mean and standard deviation over the standardization
+    rows (the first N_STD) of the spectra's feature file at std_path, so the KRR kernel is the
+    spectra's kernel. mmap_mode="r" reads from disk only the rows that are used.
+    """
+    F = np.load(feature_path, mmap_mode="r")
+    train, test = krr_rows(r)
+    assert test.stop <= len(F), f"{feature_path} has {len(F)} rows, run {r} needs {test.stop}"
+    mean, sd = standardizer(np.load(std_path, mmap_mode="r")[:N_STD])
+    return (F[train] - mean) / sd, (F[test] - mean) / sd
