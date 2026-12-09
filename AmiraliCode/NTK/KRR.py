@@ -72,3 +72,9 @@ def cholesky_train(X, depth=4, threads=1):
     # random sign add like a random walk).
     assert rho.min() > len(X) * EPS, f"rho = {rho.min():.1e} at event {rho.argmin()}, within rounding of 0"
     return L, rho
+
+
+def train_labels(L, y_train):
+    """z = L^{-1} y_train, the labels' half of f_P'(x) = sum_{a <= P'} w_a(x) z_a: shape (P,).
+    L: the lower triangular factor of cholesky_train; y_train: the centred training labels."""
+    return scipy.linalg.solve_triangular(L, y_train, lower=True, check_finite=False)
