@@ -28,3 +28,17 @@ def KRRrun_inputFeatures(feature_path, std_path, r):
     assert test.stop <= len(F), f"{feature_path} has {len(F)} rows, run {r} needs {test.stop}"
     mean, sd = standardizer(np.load(std_path, mmap_mode="r")[:N_STD])
     return (F[train] - mean) / sd, (F[test] - mean) / sd
+
+
+def KRRrun_targets(target_path, std_target_path, r):
+    """The labels of KRR run r, y - y_mean on its training and its test events: two arrays.
+
+    y: the target file at target_path, one value per row of the KRR feature file. y_mean: the
+    target's mean over the standardization rows (the first N_STD) of the spectra's target file at
+    std_target_path, as in save_tails.
+    """
+    y = np.load(target_path, mmap_mode="r")
+    train, test = krr_rows(r)
+    assert test.stop <= len(y), f"{target_path} has {len(y)} rows, run {r} needs {test.stop}"
+    y_mean = np.load(std_target_path, mmap_mode="r")[:N_STD].mean()
+    return y[train] - y_mean, y[test] - y_mean
