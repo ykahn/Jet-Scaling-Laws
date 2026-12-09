@@ -1,7 +1,7 @@
 import numpy as np
 import scipy.linalg
 
-from NTK_spectrum import EPS, N_STD, kernel_matrix, ntk_diag, set_blas_threads, standardizer
+from NTK_spectrum import EPS, N_STD, kernel_matrix, ntk, ntk_diag, set_blas_threads, standardizer
 
 P_MAX, N_TEST, RUNS = 100_000, 200_000, 10
 
@@ -78,3 +78,31 @@ def train_labels(L, y_train):
     """z = L^{-1} y_train, the labels' half of f_P'(x) = sum_{a <= P'} w_a(x) z_a: shape (P,).
     L: the lower triangular factor of cholesky_train; y_train: the centred training labels."""
     return scipy.linalg.solve_triangular(L, y_train, lower=True, check_finite=False)
+
+
+def test_errors(L, X_train, X_test, P_array, target, z=None, y_test=None, depth=4):
+    """Each test event's error at the training sizes P' in P_array: shape (len(P_array), n).
+    target "thrust": f_P'(x_i) - y_i, f_P'(x_i) = sum_{a <= P'} w_a(x_i) z_a (needs z and y_test);
+    target "K-random": K(x_i, x_i) - sum_{a <= P'} w_a(x_i)^2, the expected squared error of a random
+    target drawn with covariance K.
+
+    x_i: rows of X_test (n), y_test their centred labels; w(x_i) = L^{-1} k(x_i), k_a(x_i) = K(x_i, x_a),
+    x_a: rows of X_train. Each sum over a is built up in steps: at each P', the terms of the training
+    events since the previous P' are added.
+    """
+    assert target in ("thrust", "K-random"), target
+    k = ntk(X_test, X_train, depth).T  # (P, n), in the memory order LAPACK wants
+    W = scipy.linalg.solve_triangular(L, k, lower=True, overwrite_b=True, check_finite=False)
+    Kxx = ntk_diag(X_test, depth)
+    total, err = np.zeros(len(X_test)), np.empty((len(P_array), len(X_test)))
+    start = 0
+    for j, stop in enumerate(P_array):
+        Wj = W[start:stop]
+        if target == "thrust":
+            total += z[start:stop] @ Wj
+            err[j] = total - y_test
+        elif target == "K-random":
+            total += np.einsum("ai,ai->i", Wj, Wj)
+            err[j] = Kxx - total
+        start = stop
+    return err
