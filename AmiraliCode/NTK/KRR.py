@@ -1,6 +1,7 @@
 import numpy as np
+import scipy.linalg
 
-from NTK_spectrum import N_STD, standardizer
+from NTK_spectrum import EPS, N_STD, kernel_matrix, ntk_diag, set_blas_threads, standardizer
 
 P_MAX, N_TEST, RUNS = 100_000, 200_000, 10
 
@@ -49,3 +50,25 @@ def checkpoints(P_max=P_MAX, per_decade=60):
     to P_max (included), rounded to distinct integers."""
     grid = np.geomspace(1, P_max, round(np.log10(P_max) * per_decade) + 1)
     return np.unique(np.round(grid).astype(int))
+
+
+def cholesky_train(X, depth=4, threads=1):
+    """K_P = L L^T, K_P[a, b] = K(x_a, x_b) over the P training events (rows of X): (L, rho).
+
+    L: lower triangular, in K_P's memory (LAPACK dpotrf). rho[a] = L_aa^2 / K(x_a, x_a): sin^2 of the
+    angle between x_a and the span of the events before it (in the kernel's feature space), i.e. how
+    much x_a adds.
+    """
+    set_blas_threads(1)
+    K = kernel_matrix(X, depth, threads, over_N=False)
+    set_blas_threads(threads)
+    L, info = scipy.linalg.lapack.dpotrf(K.T, lower=True, overwrite_a=True)
+    assert info >= 0, f"dpotrf: argument {-info} is illegal"
+    assert info == 0, f"K_P is not positive definite in float64 at event {info - 1}"
+    rho = np.diagonal(L) ** 2 / ntk_diag(X, depth)
+    # L_aa^2 = K(x_a, x_a) - sum_{b<a} L_ab^2 adds a terms, a <= P, each rounded by at most EPS relative,
+    # and the sum is at most K(x_a, x_a): rho[a] is off by at most a EPS <= P EPS (an upper bound). If
+    # this fires, compare rho[a] with a EPS and with sqrt(a) EPS, the typical error (roundings of
+    # random sign add like a random walk).
+    assert rho.min() > len(X) * EPS, f"rho = {rho.min():.1e} at event {rho.argmin()}, within rounding of 0"
+    return L, rho

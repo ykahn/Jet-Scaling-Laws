@@ -5,6 +5,8 @@ from pathlib import Path
 import numpy as np
 import scipy.linalg
 
+EPS = 2.0**-53  # float64 rounding: one operation is off by at most EPS relative (1.1e-16)
+
 
 def standardizer(X_std):
     mean, sd = X_std.mean(axis=0), X_std.std(axis=0)
@@ -99,7 +101,7 @@ def ntk_diag(X, depth=4, sw2=SW2, sb2=SB2):
     return K
 
 
-def kernel_matrix(F, depth=4, threads=1, rows=100):
+def kernel_matrix(F, depth=4, threads=1, rows=100, over_N=True):
     """K_ij := K(x_i, x_j) / N over the N events of F (N, n0), standardized: shape (N, N).
 
     The 1/N makes (1/N) sum_j K(x_i, x_j) phi(x_j) the sample estimate of the integral of
@@ -107,12 +109,13 @@ def kernel_matrix(F, depth=4, threads=1, rows=100):
     Filled `rows` rows at a time: block(i) is rows i, ..., i + rows - 1 against all N events.
     `threads` blocks run at once (numpy releases Python's lock in its array work, so they run in
     parallel); each block writes its own rows of K, so the result does not depend on `threads`.
+    over_N=False: K(x_i, x_j) itself, without the 1/N (for KRR).
     """
     N = len(F)
     K = np.empty((N, N))
 
     def block(i):
-        K[i : i + rows] = ntk(F[i : i + rows], F, depth, offset=i) / N
+        K[i : i + rows] = ntk(F[i : i + rows], F, depth, offset=i) / (N if over_N else 1)
 
     with ThreadPoolExecutor(threads) as pool:
         list(pool.map(block, range(0, N, rows)))
