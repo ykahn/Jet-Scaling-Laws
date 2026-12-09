@@ -42,3 +42,10 @@ def KRRrun_targets(target_path, std_target_path, r):
     assert test.stop <= len(y), f"{target_path} has {len(y)} rows, run {r} needs {test.stop}"
     y_mean = np.load(std_target_path, mmap_mode="r")[:N_STD].mean()
     return y[train] - y_mean, y[test] - y_mean
+
+
+def checkpoints(P_max=P_MAX, per_decade=60):
+    """Training sizes P' where the learning curve is read: geometric, per_decade per decade from 1
+    to P_max (included), rounded to distinct integers."""
+    grid = np.geomspace(1, P_max, round(np.log10(P_max) * per_decade) + 1)
+    return np.unique(np.round(grid).astype(int))
