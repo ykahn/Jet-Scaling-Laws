@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -83,7 +84,7 @@ def train_labels(L, y_train):
     return scipy.linalg.solve_triangular(L, y_train, lower=True, check_finite=False)
 
 
-def test_errors(L, X_train, X_test, P_array, target, z=None, y_test=None, depth=4):
+def test_errors(L, X_train, X_test, P_array, target, z=None, y_test=None, depth=4, threads=1, rows=100):
     """Each test event's squared error at the training sizes P' in P_array: shape (len(P_array), n).
     target "thrust": (f_P'(x_i) - y_i)^2, f_P'(x_i) = sum_{a <= P'} w_a(x_i) z_a (needs z and y_test);
     target "K-random": K(x_i, x_i) - sum_{a <= P'} w_a(x_i)^2, the squared error averaged over random
@@ -92,9 +93,21 @@ def test_errors(L, X_train, X_test, P_array, target, z=None, y_test=None, depth=
     x_i: rows of X_test (n), y_test their centred labels; w(x_i) = L^{-1} k(x_i), k_a(x_i) = K(x_i, x_a),
     x_a: rows of X_train. Each sum over a is built up in steps: at each P', the terms of the training
     events since the previous P' are added.
+
+    k is filled as in kernel_matrix: `rows` test events at a time, `threads` blocks at once with 1 BLAS thread
+    each; the triangular solve then uses `threads` BLAS threads.
     """
     assert target in ("thrust", "K-random"), target
-    k = ntk(X_test, X_train, depth).T  # (P, n), in the memory order LAPACK wants
+    kT = np.empty((len(X_test), len(X_train)))  # k^T: row i holds K(x_i, x_a) for all training events x_a
+
+    def block(i):
+        kT[i : i + rows] = ntk(X_test[i : i + rows], X_train, depth)  # test events i, ..., i + rows - 1
+
+    set_blas_threads(1)
+    with ThreadPoolExecutor(threads) as pool:
+        list(pool.map(block, range(0, len(X_test), rows)))
+    set_blas_threads(threads)
+    k = kT.T  # (P, n), in the memory order LAPACK wants
     W = scipy.linalg.solve_triangular(L, k, lower=True, overwrite_b=True, check_finite=False)
     Kxx = ntk_diag(X_test, depth)
     total, err2 = np.zeros(len(X_test)), np.empty((len(P_array), len(X_test)))
@@ -141,7 +154,7 @@ def krr_cpu(X_train, y_train, X_test, y_test, depth=4, threads=1, chunk=5000):
         e2 = np.empty((len(P_array_coarse), n))
         for i in range(0, n, chunk):
             c = slice(i, i + chunk)
-            err2 = test_errors(L, X_train, X_test[c], P_array, target, z, y_test[c], depth)
+            err2 = test_errors(L, X_train, X_test[c], P_array, target, z, y_test[c], depth, threads)
             sum1 += err2.sum(axis=1)
             sum2 += (err2**2).sum(axis=1)
             e2[:, c] = err2[rows]
