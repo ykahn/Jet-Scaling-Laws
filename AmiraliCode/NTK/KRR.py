@@ -66,10 +66,11 @@ def cholesky_train(X, depth=4, threads=1):
     assert info >= 0, f"dpotrf: argument {-info} is illegal"
     assert info == 0, f"K_P is not positive definite in float64 at event {info - 1}"
     rho = np.diagonal(L) ** 2 / ntk_diag(X, depth)
-    # L_aa^2 = K(x_a, x_a) - sum_{b<a} L_ab^2 adds a terms, a <= P, each rounded by at most EPS relative,
-    # and the sum is at most K(x_a, x_a): rho[a] is off by at most a EPS <= P EPS (an upper bound). If
-    # this fires, compare rho[a] with a EPS and with sqrt(a) EPS, the typical error (roundings of
-    # random sign add like a random walk).
+    # Computing L_aa^2 involves a sum of a terms, so we estimate rho[a]'s rounding error by a EPS, which has the
+    # upper bound P EPS (P = P_MAX in our runs). We use this as a preliminary estimate of rho's noise, to alert if
+    # rho falls below it. The real numerical noise in rho can be higher (the KRR speed study found 7e-10 for the
+    # smallest rho, 2.7e-6, at P = 1e5: 60 times P EPS), so a rho that passes this assert is not necessarily safe.
+    # We might add a better numerical uncertainty estimate later.
     assert rho.min() > len(X) * EPS, f"rho = {rho.min():.1e} at event {rho.argmin()}, within rounding of 0"
     return L, rho
 
