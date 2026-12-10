@@ -1,7 +1,7 @@
 import numpy as np
 import scipy.linalg
 
-from NTK_spectrum import N_STD, kernel_matrix, ntk, ntk_diag, set_blas_threads, standardizer
+from NTK_spectrum import EPS, N_STD, kernel_matrix, ntk, ntk_diag, set_blas_threads, standardizer
 
 P_MAX, N_TEST, RUNS = 100_000, 200_000, 10
 
@@ -66,6 +66,11 @@ def cholesky_train(X, depth=4, threads=1):
     assert info >= 0, f"dpotrf: argument {-info} is illegal"
     assert info == 0, f"K_P is not positive definite in float64 at event {info - 1}"
     rho = np.diagonal(L) ** 2 / ntk_diag(X, depth)
+    # L_aa^2 = K(x_a, x_a) - sum_{b<a} L_ab^2 adds a terms, a <= P, each rounded by at most EPS relative,
+    # and the sum is at most K(x_a, x_a): rho[a] is off by at most a EPS <= P EPS (an upper bound). If
+    # this fires, compare rho[a] with a EPS and with sqrt(a) EPS, the typical error (roundings of
+    # random sign add like a random walk).
+    assert rho.min() > len(X) * EPS, f"rho = {rho.min():.1e} at event {rho.argmin()}, within rounding of 0"
     return L, rho
 
 
