@@ -3,6 +3,7 @@ import numpy as np
 from cupy_backends.cuda.libs import cublas, cusolver
 from cupyx.scipy.linalg import solve_triangular
 
+from KRR import checkpoints
 from NTK_spectrum import EPS, ntk, ntk_diag
 
 
@@ -214,3 +215,58 @@ def test_errors_gpu(L_panels, X_train, X_test, P_array, target, z=None, y_test=N
         negative = (err2 < 0).any(axis=1)  # one entry per P'
         assert not negative.any(), f"e^2_K-random < 0 at P' = {P_array[negative.argmax()]}"
     return err2
+
+
+def krr_gpu(X_train, y_train, X_test, y_test, depth=4, panel_width=2048, chunk=10_000):
+    """krr_cpu (KRR.py) on the GPU: one KRR run (kernel regression with the NTK, no ridge), for both targets,
+    "thrust" (the fit to the thrust labels) and "K-random" (random targets, no labels; see test_errors_gpu).
+
+    Inputs: X_train: the P training events, standardized, a float64 numpy array, P x 337, one event per row (as
+    from KRRrun_inputFeatures); the fit at P' uses its first P' rows. X_test: the n test events, the same way,
+    n x 337; none of them may also be a training event. y_train, y_test: the thrust labels of these events, shapes
+    (P,) and (n,), minus their mean over the standardization rows (as from KRRrun_targets); used by target
+    "thrust" only. depth: the number of hidden layers of the network. panel_width: the number of columns per
+    panel in which the Cholesky factor L of K_P (K_P = L L^T) is stored (as in kernel_panels_gpu); it changes the
+    memory and the speed, not the result. chunk: the number of test events whose errors are computed at once.
+    Output: a dict of numpy arrays with the same keys and shapes as krr_cpu's (listed in its docstring); the
+    values agree with krr_cpu's up to rounding (the GPU adds in another order). P_array: the training sizes P'
+    (checkpoints, 60 per decade); P_array_coarse: about 10 per decade of them; rho: cholesky_train_gpu's (how
+    much each training event adds); for each target, the loss L_<target> at each P' (the mean over the test
+    events of e^2, test_errors_gpu's squared error; not the factor L), its SEM, and each test event's e^2 at the
+    P' in P_array_coarse.
+
+    Memory: everything must fit on one 80 GB H100. At P = 1e5 and chunk = 1e4, L takes 41 GB; each chunk adds
+    its kernel block k (P x chunk numbers, 8 GB), the product L_21 W_1 in forward_solve_gpu (up to 8 GB) and
+    ntk's intermediate arrays (about 1.5 GB): about 60 GB in all. Chunks of 2e4 took 77.7 GB (measured), too
+    close to the limit: hence the default 1e4.
+    """
+    # copied to the GPU, which computes the kernel; y_train and y_test stay numpy arrays (the functions below copy
+    # them over)
+    X_train, X_test = cp.asarray(X_train, dtype=np.float64), cp.asarray(X_test, dtype=np.float64)
+    L_panels, rho = cholesky_train_gpu(X_train, depth, panel_width)
+    z = train_labels_gpu(L_panels, y_train, panel_width)
+    # From here on as in krr_cpu, with test_errors_gpu in place of test_errors.
+    n = len(X_test)
+    P_array = checkpoints(len(X_train))
+    # P_array_coarse: the first P' in P_array at or above each 10-per-decade checkpoint (exactly those
+    # checkpoints when P is a power of 10, since they are then in P_array); `rows`: their positions in P_array
+    rows = np.unique(np.searchsorted(P_array, checkpoints(len(X_train), 10)))
+    P_array_coarse = P_array[rows]
+    out = dict(P_array=P_array, P_array_coarse=P_array_coarse, rho=rho)
+    for target in ("thrust", "K-random"):
+        sum1, sum2 = np.zeros(len(P_array)), np.zeros(len(P_array))  # sums over test events of e^2 and (e^2)^2
+        e2 = np.empty((len(P_array_coarse), n))
+        for i in range(0, n, chunk):
+            c = slice(i, i + chunk)  # this chunk: the test events i, ..., i + chunk - 1 (fewer in the last chunk)
+            # err2[j, m] = e^2 of the chunk's m-th test event at P' = P_array[j], a numpy array. test_errors_gpu
+            # builds the chunk's kernel block k (P x chunk) and solves W = L^{-1} k on every call, so each chunk
+            # does this twice, once per target, as krr_cpu does: double the work, for simpler code.
+            err2 = test_errors_gpu(L_panels, X_train, X_test[c], P_array, target, z, y_test[c], depth, panel_width)
+            sum1 += err2.sum(axis=1)
+            sum2 += (err2**2).sum(axis=1)
+            e2[:, c] = err2[rows]  # each test event's e^2 is kept at the coarse checkpoints only
+        out["L_" + target] = sum1 / n
+        # SEM = sigma / sqrt(n), sigma^2 = <(e^2)^2> - <e^2>^2 over the n test events
+        out["SEM_L_" + target] = np.sqrt((sum2 / n - (sum1 / n) ** 2) / n)
+        out["e2_" + target] = e2
+    return out
