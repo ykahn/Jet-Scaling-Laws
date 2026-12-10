@@ -94,16 +94,55 @@ def test_errors(L, X_train, X_test, P_array, target, z=None, y_test=None, depth=
     k = ntk(X_test, X_train, depth).T  # (P, n), in the memory order LAPACK wants
     W = scipy.linalg.solve_triangular(L, k, lower=True, overwrite_b=True, check_finite=False)
     Kxx = ntk_diag(X_test, depth)
-    total, err = np.zeros(len(X_test)), np.empty((len(P_array), len(X_test)))
+    total, err2 = np.zeros(len(X_test)), np.empty((len(P_array), len(X_test)))
     start = 0
     for j, stop in enumerate(P_array):
         Wj = W[start:stop]
         if target == "thrust":
             total += z[start:stop] @ Wj
-            err[j] = (total - y_test) ** 2
+            err2[j] = (total - y_test) ** 2
         elif target == "K-random":
             total += np.einsum("ai,ai->i", Wj, Wj)
-            err[j] = Kxx - total
-            assert (err[j] >= 0).all(), f"K-random error < 0 at P' = {stop}"  # a squared length
+            err2[j] = Kxx - total
+            assert (err2[j] >= 0).all(), f"e^2_K-random < 0 at P' = {stop}"  # a squared length
         start = stop
-    return err
+    return err2
+
+
+def krr_cpu(X_train, y_train, X_test, y_test, depth=4, threads=1, chunk=5000):
+    """One KRR run on the CPU, both targets: a dict of arrays (shapes at P = 1e5 training, n = 2e5 test events).
+
+    "P_array"          (241,)          the checkpoints P'
+    "P_array_coarse"   (48,)           the 10-per-decade checkpoints
+    "rho"              (100000,)       cholesky_train's, one value per training event
+    "L_thrust"         (241,)          the loss at each P' in P_array: the mean over test events of e^2_thrust,i
+    "SEM_L_thrust"     (241,)          its SEM over the test events
+    "e2_thrust"        (48, 200000)    each test event's e^2_thrust,i at each P' in P_array_coarse
+    "L_K-random"       (241,)          the same three, for e^2_K-random,i
+    "SEM_L_K-random"   (241,)
+    "e2_K-random"      (48, 200000)
+
+    e^2: test_errors. SEM = sigma / sqrt(n), sigma^2 = <(e^2)^2> - <e^2>^2 over the n test events. Test events go
+    `chunk` at a time.
+    """
+    L, rho = cholesky_train(X_train, depth, threads)
+    z = train_labels(L, y_train)
+    n = len(X_test)
+    P_array = checkpoints(len(X_train))
+    # the first P' in P_array at or above each 10-per-decade checkpoint (the same P' when P is a power of 10)
+    rows = np.unique(np.searchsorted(P_array, checkpoints(len(X_train), 10)))
+    P_array_coarse = P_array[rows]
+    out = dict(P_array=P_array, P_array_coarse=P_array_coarse, rho=rho)
+    for target in ("thrust", "K-random"):
+        sum1, sum2 = np.zeros(len(P_array)), np.zeros(len(P_array))  # sums over test events of e^2 and (e^2)^2
+        e2 = np.empty((len(P_array_coarse), n))
+        for i in range(0, n, chunk):
+            c = slice(i, i + chunk)
+            err2 = test_errors(L, X_train, X_test[c], P_array, target, z, y_test[c], depth)
+            sum1 += err2.sum(axis=1)
+            sum2 += (err2**2).sum(axis=1)
+            e2[:, c] = err2[rows]
+        out["L_" + target] = sum1 / n
+        out["SEM_L_" + target] = np.sqrt((sum2 / n - (sum1 / n) ** 2) / n)
+        out["e2_" + target] = e2
+    return out
