@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import numpy as np
 import scipy.linalg
 
@@ -147,3 +149,66 @@ def krr_cpu(X_train, y_train, X_test, y_test, depth=4, threads=1, chunk=5000):
         out["SEM_L_" + target] = np.sqrt((sum2 / n - (sum1 / n) ** 2) / n)
         out["e2_" + target] = e2
     return out
+
+
+def save_krr(feature_path, std_feature_path, target_path, std_target_path, r, depth=4, threads=1, gpu=False):
+    """Do KRR run r, by krr_cpu or (gpu=True) krr_gpu, and save its output in data/krr/.
+
+    Inputs: feature_path: the KRR feature file, data/features/<feature type>/<set>.npy, e.g.
+    data/features/efpV3D20/Zqq_mZ_krr_M3.npy (run r's rows: krr_rows); the output folder is built from this layout.
+    std_feature_path: the spectra's feature file (e.g. data/features/efpV3D20/Zqq_mZ_M3.npy), whose first N_STD
+    rows give each feature's mean and standard deviation (KRRrun_inputFeatures). target_path: the target file
+    data/targets/<target>/<set>.npy, one value per row of the KRR feature file. std_target_path: the spectra's
+    target file, whose first N_STD rows give the mean subtracted from the labels (KRRrun_targets). r: the run,
+    0, ..., RUNS - 1. depth: the number of hidden layers of the network. threads: the number of CPU threads
+    (krr_cpu only). gpu: True to run krr_gpu (needs cupy and an 80 GB GPU) instead of krr_cpu.
+    Output: nothing returned. The file data/krr/<feature type>/<set>/<target>/L<depth>_P<P_MAX>_r<r>_<cpu or
+    gpu>.npz holds the dict of krr_cpu (or krr_gpu), one array per key (keys listed in krr_cpu's docstring); read
+    it with np.load. The K-random results do not use the labels, but are saved in the same file. A file that
+    exists is skipped.
+    """
+    feature_path, target_path = Path(feature_path), Path(target_path)
+    std_feature_path, std_target_path = Path(std_feature_path), Path(std_target_path)
+    # the four paths are easy to swap: features and targets must be of the same set, and so must the two
+    # standardization files, which are of another set
+    assert feature_path.stem == target_path.stem, "features and targets of different sets"
+    assert std_feature_path.stem == std_target_path.stem != feature_path.stem, "check the standardization files"
+    # data/krr/<feature type>/<set>/<target>/, next to data/features/ and data/targets/
+    out_dir = feature_path.parents[2] / "krr" / feature_path.parent.name / feature_path.stem / target_path.parent.name
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out = out_dir / f"L{depth}_P{P_MAX}_r{r}_{'gpu' if gpu else 'cpu'}.npz"
+    if out.exists():
+        print(out, "exists, skipped")
+        return
+    X_train, X_test = KRRrun_inputFeatures(feature_path, std_feature_path, r)
+    y_train, y_test = KRRrun_targets(target_path, std_target_path, r)
+    if gpu:
+        # imported here, not at the top: CPU jobs then need no cupy, and KRR_gpu (which imports checkpoints from
+        # this file) loads only once this file is complete
+        from KRR_gpu import krr_gpu
+
+        result = krr_gpu(X_train, y_train, X_test, y_test, depth)
+    else:
+        result = krr_cpu(X_train, y_train, X_test, y_test, depth, threads)
+    np.savez(out, **result)
+    print(out)
+
+
+if __name__ == "__main__":
+    # Command line: save_krr's four paths and the runs (--r 0 1 ...); one save_krr per run, each writing one .npz
+    # (used by KRR_gpu.sbatch and KRR_cpu.sbatch)
+    import argparse
+    import os
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--features", required=True)
+    parser.add_argument("--std-features", required=True)
+    parser.add_argument("--targets", required=True)
+    parser.add_argument("--std-targets", required=True)
+    parser.add_argument("--r", type=int, nargs="+", required=True)
+    parser.add_argument("--depth", type=int, default=4)
+    parser.add_argument("--threads", type=int, default=int(os.environ.get("SLURM_CPUS_PER_TASK", 1)))
+    parser.add_argument("--gpu", action="store_true")
+    a = parser.parse_args()
+    for r in a.r:
+        save_krr(a.features, a.std_features, a.targets, a.std_targets, r, a.depth, a.threads, a.gpu)
