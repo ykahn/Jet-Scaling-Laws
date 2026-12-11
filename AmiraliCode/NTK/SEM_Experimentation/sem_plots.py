@@ -4,7 +4,7 @@ reviewed. Author: Claude (Anthropic), for Amir.
 SEM experimentation, the plots: how large the error bars of the KRR loss L(P') are, and which noise they come from
 (the training set or the test set). Terms (P', e^2, loss, SEM): sem_experiments.py's docstring. Reads the 10
 production runs (the runs of KRR_gpu.sbatch, saved by save_krr in KRR_DIR, through load_krr) and the outputs of
-sem_experiments.py and sem_draws.py; writes four figures to figures/ (.png and .pdf). Run it with python
+sem_experiments.py and sem_draws.py; writes eight figures to figures/ (.png and .pdf). Run it with python
 sem_plots.py after sem_experiments.sbatch and sem_draws.sbatch, where data/krr/.../thrust/ is (on Rorqual, or after
 copying it).
 
@@ -18,6 +18,13 @@ copying it).
 4. max_over_P_SEM_vs_ndraws: the max over P' of SEM_n(P') / Lbar_n(P') (the SEM over n independent draws, each
    its own training set and its own test set of N_T events, relative to their mean loss), against n. Band: the
    error of the SEM at the P' of the max (max_over_P).
+5. argmax_P_SEM_vs_ndraws: P'_max, the P' at which SEM_n(P') / Lbar_n(P') is largest (where plot 4's max sits),
+   against n. Band: the 16th and 84th percentiles of P'_max over 200 bootstrap resamples of the n draws (argmax_P).
+6. sem_vs_P_at_nmax: SEM_n(P') / Lbar_n(P') against P', each curve at its largest n; a marker at its max (plot 4's
+   value at that n). Band: the delta-method error of SEM_n(P') (sem_rel_err).
+7. median_over_P_SEM_vs_ndraws: the median over P' of SEM_n(P') / Lbar_n(P'), against n. Band: the 16th and 84th
+   percentiles of that median over 200 bootstrap resamples of the n draws (median_over_P).
+8. at_Pmax_SEM_vs_ndraws: SEM_n / Lbar_n at P' = P_max = 1e5, against n. Band: as in 6 (at_last_P).
 
 Each plot's title and note define what it shows. The bands are defined here only, so that the figures stay the ones
 Amir looked at.
@@ -188,67 +195,297 @@ def plot_sem_vs_ntrain():
         "all 1000", "SEM_vs_ntrain")
 
 
-# 4. The max over P' of the SEM over n independent draws ---------------------------------------------------------------
+# 4 to 8. The SEM over n independent draws, each its own training set and its own test set -----------------------------
+
+DRAWS_TITLE = (SETTING + "\n" + r"$n$ independent draws, each its own training set ($P_{\max}=10^5$) and its own test "
+               r"set of $N_T$ events")
+DRAWS_DEFS = (r"$L_k(P')$: draw $k$'s loss, the mean of $e^2$ over its $N_T$ test events; "
+              r"SEM$_n(P')=\mathrm{std}_{k\leq n}L_k(P')/\sqrt{n}$; $\bar L_n(P')$: the mean of $L_k(P')$ over the $n$ "
+              r"draws")
+DRAWS_NMAX = r"$n_{\max}$: the draws that fit in 53 min of one H100; $N_T=10^7$: not drawn (one draw takes about 1.6 h)"
+
+
+def draw_curves():
+    """The curves of plots 4 to 8: the independent draws of sem_draws.py for each N_T, and the 10 production runs.
+
+    Inputs: none (reads draws_NT<N_T>.npz in OUT and the production runs).
+    Output: (P, curves). P: the 241 training sizes P'. curves: a list of (label, color, {target: L}, label_n), one per
+    N_T, with L of shape (draws, 241), L[k, j] draw k's loss at P[j]; label: the legend entry of plots 4, 5, 7, 8;
+    label_n: plot 6's, which gives the number of draws n.
+    """
+    runs = {t: load_krr(KRR_DIR, t) for t in TARGETS}  # (P_array, L, SEM_L) per target
+    P = runs["thrust"][0]
+    curves = []
+    for N, name, color in ((10**4, r"$10^4$", plotstyle.SERIES[0]), (10**5, r"$10^5$", plotstyle.SERIES[1]),
+                           (10**6, r"$10^6$", plotstyle.SERIES[2])):
+        d = np.load(OUT / f"draws_NT{N}.npz")
+        assert np.array_equal(d["P_array"], P)
+        n = len(d["L_thrust"])
+        curves.append((rf"$N_T=${name} ($n_{{\max}}={n}$)", color, {t: d["L_" + t] for t in TARGETS},
+                       rf"$N_T=${name}, $n={n}$"))
+    # the 10 production runs are 10 such draws, with N_T = 2e5
+    assert all(np.array_equal(runs[t][0], P) for t in TARGETS)
+    n = len(runs["thrust"][1])
+    curves.append((rf"$N_T=2\times10^5$: the {n} production runs", "0.45", {t: runs[t][1] for t in TARGETS},
+                   rf"$N_T=2\times10^5$, $n={n}$: the production runs"))
+    return P, curves
+
+
+def numbers_of_draws(n_max):
+    """The n of plots 4, 5, 7, 8. Input: n_max, the draws available. Output: ~40 integers, log-spaced, 2 to n_max."""
+    return np.unique(np.round(np.geomspace(2, n_max, 40)).astype(int))
+
+
+def sem_over_mean(x):
+    """SEM_n(P') / Lbar_n(P') at each P'.
+
+    Input: x: shape (..., n, n_P), the losses of n draws (axis -2) at each P' (axis -1).
+    Output: shape (..., n_P): the standard deviation (ddof = 1) of the n losses over sqrt(n), over their mean.
+    """
+    return x.std(axis=-2, ddof=1) / np.sqrt(x.shape[-2]) / x.mean(axis=-2)
+
+
+def sem_rel_err(x):
+    """The relative error of the SEM of n values, by the delta method.
+
+    Input: x: shape (n,) or (n, n_P), n values (axis 0, n at least 2), one set per column.
+    Output: shape x.shape[1:]: sqrt(m4 / m2^2 - 1) / (2 sqrt(n)), with m2 and m4 the central moments of the n values,
+    but at least 1 / sqrt(2 (n - 1)), its value for Gaussian values (the moments of a few values can make the first ~0).
+    """
+    n = len(x)
+    d = x - x.mean(axis=0)
+    m2, m4 = (d**2).mean(axis=0), (d**4).mean(axis=0)
+    return np.maximum(np.sqrt(np.maximum(m4 / m2**2 - 1, 0)) / (2 * np.sqrt(n)), 1 / np.sqrt(2 * (n - 1)))
+
+
+def resamples(rng, n, boot):
+    """Bootstrap resamples of n draws.
+
+    Inputs:
+    rng: a numpy random Generator;
+    n: the number of draws;
+    boot: the number of resamples to make.
+    Output: shape (at most boot, n): one row per resample, n draw numbers among 0 to n - 1, picked with replacement.
+    The rows that repeat one draw n times are dropped: their SEM is 0 at every P' (possible at small n).
+    """
+    idx = rng.integers(0, n, size=(boot, n))
+    return idx[(idx != idx[:, :1]).any(axis=1)]
+
+
+# The statistics of the first n draws, for each n: plots 4, 5, 7 and 8 draw them against n -----------------------------
 
 def max_over_P(L, ns):
     """For each n: the max over P' of SEM_n(P') / Lbar_n(P'), with its error.
 
     Inputs: L: shape (draws, n_P), L[k, j] draw k's loss at the j-th P'; ns: the numbers n of draws used (each at
     least 2).
-    Output: (vals, errs), two arrays like ns. SEM_n = the standard deviation (ddof = 1) of the first n draws' losses
-    over sqrt(n); Lbar_n = their mean. errs: the error of SEM_n at the P' of the max, relative error
-    sqrt(m4 / m2^2 - 1) / (2 sqrt(n)) (delta method, m2 and m4 the central moments of the n losses there), but at
-    least 1 / sqrt(2 (n - 1)), its value for Gaussian losses (the moments of a few draws can make the first ~0).
+    Output: (vals, errs), two arrays like ns. SEM_n and Lbar_n: of the first n draws (sem_over_mean). errs: the error
+    of SEM_n at the P' of the max, by the delta method (sem_rel_err).
     """
     vals, errs = [], []
     for n in ns:
         x = L[:n]
-        rel = x.std(axis=0, ddof=1) / np.sqrt(n) / x.mean(axis=0)
+        rel = sem_over_mean(x)
         j = rel.argmax()
-        d = x[:, j] - x[:, j].mean()
-        m2, m4 = (d**2).mean(), (d**4).mean()
         vals.append(rel[j])
-        errs.append(rel[j] * max(np.sqrt(max(m4 / m2**2 - 1, 0)) / (2 * np.sqrt(n)), 1 / np.sqrt(2 * (n - 1))))
+        errs.append(rel[j] * sem_rel_err(x[:, j]))
     return np.array(vals), np.array(errs)
+
+
+def argmax_P(L, P_array, ns, boot=200, seed=0):
+    """For each n: P'_max, the P' at which SEM_n(P') / Lbar_n(P') is largest, with a bootstrap band.
+
+    Inputs:
+    L: shape (draws, n_P), L[k, j] draw k's loss at P_array[j];
+    P_array: the n_P training sizes P';
+    ns: the numbers n of draws used (each at least 2);
+    boot: the number of bootstrap resamples;
+    seed: the seed of the resampling.
+    Output: (P_max, lo, hi), three arrays like ns. P_max: the P' of the max over the first n draws (where max_over_P
+    takes its max); lo, hi: the 16th and 84th percentiles of P'_max over the resamples of those n draws (resamples),
+    each one of the P' in P_array.
+    """
+    rng = np.random.default_rng(seed)
+    P_max, lo, hi = [], [], []
+    for n in ns:
+        x = L[:n]
+        P_max.append(P_array[sem_over_mean(x).argmax()])
+        P_boot = P_array[sem_over_mean(x[resamples(rng, n, boot)]).argmax(axis=1)]  # x[...]: (resamples, n, n_P)
+        q16, q84 = np.percentile(P_boot, [16, 84], method="nearest")  # "nearest": each a P' of P_array
+        lo.append(q16)
+        hi.append(q84)
+    return np.array(P_max), np.array(lo), np.array(hi)
+
+
+def median_over_P(L, ns, boot=200, seed=0):
+    """For each n: the median over P' of SEM_n(P') / Lbar_n(P'), with a bootstrap band.
+
+    Inputs:
+    L: shape (draws, n_P), L[k, j] draw k's loss at the j-th P';
+    ns: the numbers n of draws used (each at least 2);
+    boot: the number of bootstrap resamples;
+    seed: the seed of the resampling.
+    Output: (med, lo, hi), three arrays like ns. med: the median over the n_P values of P' for the first n draws; lo,
+    hi: the 16th and 84th percentiles of that median over the resamples of those n draws (resamples).
+    """
+    rng = np.random.default_rng(seed)
+    med, lo, hi = [], [], []
+    for n in ns:
+        x = L[:n]
+        med.append(np.median(sem_over_mean(x)))
+        med_boot = np.median(sem_over_mean(x[resamples(rng, n, boot)]), axis=-1)  # one median per resample
+        q16, q84 = np.percentile(med_boot, [16, 84])
+        lo.append(q16)
+        hi.append(q84)
+    return np.array(med), np.array(lo), np.array(hi)
+
+
+def at_last_P(L, ns):
+    """For each n: SEM_n / Lbar_n at the last P' (P_max), with its error.
+
+    Inputs: L: shape (draws, n_P), L[k, j] draw k's loss at the j-th P'; ns: the numbers n of draws used (each at
+    least 2).
+    Output: (vals, errs), two arrays like ns: the value for the first n draws (sem_over_mean) and its error by the
+    delta method (sem_rel_err).
+    """
+    vals = np.array([sem_over_mean(L[:n])[-1] for n in ns])
+    return vals, vals * np.array([sem_rel_err(L[:n, -1]) for n in ns])
+
+
+def plot_vs_ndraws(stat, ylabel, note, name, one_percent_at=None, ylim=None, legend=None, legend_ax=1):
+    """Plots 4, 5, 7 and 8: a statistic of the first n draws against n, one line with its band per curve of
+    draw_curves, one panel per target.
+
+    Inputs:
+    stat: a function (L, P, ns) -> (y, lo, hi), three arrays like ns: the statistic of the first n draws of L (shape
+    (draws, n_P), at the training sizes P) for each n in ns, and the ends of its band;
+    ylabel: the y label;
+    note: the note's lines under DRAWS_DEFS;
+    name: the file name, in FIGURES;
+    one_percent_at: None for no 1% line, or {target: (x, ha)}: where the dotted 1% line's label goes in each panel,
+    its x and its horizontal alignment;
+    ylim: the y range, or None to leave it to matplotlib;
+    legend: the legend's keyword arguments;
+    legend_ax: the panel that holds the legend (0: thrust, 1: K-random).
+    Output: the files written.
+    """
+    P, curves = draw_curves()
+    fig, axes = plotstyle.figure(aspect=0.62, ncols=2)
+    for ax, target in zip(axes, TARGETS):
+        handles = []
+        for label, color, Ls, _ in curves:
+            L = Ls[target]
+            ns = numbers_of_draws(len(L))
+            y, lo, hi = stat(L, P, ns)
+            band = ax.fill_between(ns, lo, hi, color=color, alpha=0.2, linewidth=0)
+            line, = ax.plot(ns, y, "o-", color=color, markersize=2.5, linewidth=1.1)
+            handles.append((band, line))
+        if one_percent_at is not None:
+            x, ha = one_percent_at[target]
+            ax.axhline(0.01, linestyle=":", color="0.4", linewidth=1)
+            ax.text(x, 0.0108, "1%", color="0.4", fontsize=7, va="bottom", ha=ha)
+        ax.set(xscale="log", yscale="log", xlabel=r"number of draws $n$", title=target,
+               **({} if ylim is None else {"ylim": ylim}))
+    axes[0].set_ylabel(ylabel)
+    axes[legend_ax].legend(handles, [c[0] for c in curves], **(legend or {}))
+    fig.suptitle(DRAWS_TITLE, fontsize=9)
+    fig.supxlabel(DRAWS_DEFS + "\n" + note, fontsize=6.5, color=plotstyle.INK_2)
+    return plotstyle.save(fig, FIGURES / name)
+
+
+def with_error(stat):
+    """The (y, lo, hi) of plot_vs_ndraws from a statistic (L, ns) -> (y, err): the band is y - err to y + err."""
+    def band(L, P, ns):
+        y, err = stat(L, ns)
+        return y, y - err, y + err
+    return band
 
 
 def plot_max_over_P():
     """Plot 4. Inputs: none (reads draws_NT<N_T>.npz in OUT, from sem_draws.py, and the 10 production runs).
     Output: the files written."""
-    curves = []  # (label, color, {target: L of shape (n_max, 241)})
-    for N, name, color in ((10**4, r"$10^4$", plotstyle.SERIES[0]), (10**5, r"$10^5$", plotstyle.SERIES[1]),
-                           (10**6, r"$10^6$", plotstyle.SERIES[2])):
-        d = np.load(OUT / f"draws_NT{N}.npz")
-        curves.append((rf"$N_T=${name} ($n_{{\max}}={len(d['L_thrust'])}$)", color, {t: d["L_" + t] for t in TARGETS}))
-    # the 10 production runs are 10 such draws, with N_T = 2e5
-    curves.append((r"$N_T=2\times10^5$: the 10 production runs", "0.45", {t: load_krr(KRR_DIR, t)[1] for t in TARGETS}))
-    title = SETTING + "\n" + r"$n$ independent draws, each its own training set ($P_{\max}=10^5$) and its own test set of $N_T$ events"
-    note = (r"$L_k(P')$: draw $k$'s loss, the mean of $e^2$ over its $N_T$ test events; "
-            r"SEM$_n(P')=\mathrm{std}_{k\leq n}L_k(P')/\sqrt{n}$; $\bar L_n(P')$: the mean of $L_k(P')$ over the $n$ "
-            r"draws" "\n"
-            r"max over the 241 training sizes $P'$ (1 to $10^5$, 60 per decade)" "\n"
-            r"$n_{\max}$: the draws that fit in 53 min of one H100; $N_T=10^7$: not drawn (one draw takes about 1.6 h)" "\n"
-            r"Band: the error of SEM$_n$ at the $P'$ of the max (delta method; at least $1/\sqrt{2(n-1)}$ of it)")
+    return plot_vs_ndraws(
+        with_error(max_over_P), r"$\max_{P'}\ \mathrm{SEM}_n(P')\,/\,\bar L_n(P')$",
+        r"max over the 241 training sizes $P'$ (1 to $10^5$, 60 per decade)" "\n" + DRAWS_NMAX + "\n"
+        r"Band: the error of SEM$_n$ at the $P'$ of the max (delta method; at least $1/\sqrt{2(n-1)}$ of it)",
+        "max_over_P_SEM_vs_ndraws", one_percent_at=dict.fromkeys(TARGETS, (2.2, "left")),
+        legend=dict(loc="lower left", bbox_to_anchor=(0, 0.08), fontsize=6.5))
+
+
+def plot_argmax_P(boot=200):
+    """Plot 5. Inputs: boot, the bootstrap resamples of the band (reads the same files as plot 4).
+    Output: the files written."""
+    return plot_vs_ndraws(
+        lambda L, P, ns: argmax_P(L, P, ns, boot=boot),
+        r"$P'_{\max}(n)=\arg\max_{P'}\,\mathrm{SEM}_n(P')/\bar L_n(P')$",
+        r"$P'_{\max}(n)$: the $P'$ (of the 241, 1 to $10^5$, 60 per decade) at which SEM$_n(P')/\bar L_n(P')$ is "
+        r"largest: where the previous plot's max sits" "\n" + DRAWS_NMAX + "\n"
+        rf"Band: the 16th to 84th percentiles of $P'_{{\max}}$ over {boot} bootstrap resamples of the $n$ draws "
+        r"(picked with replacement)",
+        "argmax_P_SEM_vs_ndraws", ylim=(1, 1e5), legend=dict(loc="upper right", fontsize=6.5))
+
+
+def plot_median_over_P(boot=200):
+    """Plot 7. Inputs: boot, the bootstrap resamples of the band (reads the same files as plot 4).
+    Output: the files written."""
+    return plot_vs_ndraws(
+        lambda L, P, ns: median_over_P(L, ns, boot=boot),
+        r"$\mathrm{median}_{P'}\ \mathrm{SEM}_n(P')\,/\,\bar L_n(P')$",
+        r"median over the 241 training sizes $P'$ (1 to $10^5$, 60 per decade)" "\n" + DRAWS_NMAX + "\n"
+        rf"Band: the 16th to 84th percentiles of the median over {boot} bootstrap resamples of the $n$ draws, picked "
+        r"with replacement" "\n" r"(resamples that repeat one draw $n$ times are left out; at $n=2$ all the others "
+        r"give the same median, so the band has no width there)",
+        "median_over_P_SEM_vs_ndraws", one_percent_at=dict.fromkeys(TARGETS, (190, "right")),
+        legend=dict(loc="lower left", bbox_to_anchor=(0, 0.06), fontsize=6.5), legend_ax=0)
+
+
+def plot_at_P_max():
+    """Plot 8. Inputs: none (reads the same files as plot 4). Output: the files written."""
+    return plot_vs_ndraws(
+        with_error(at_last_P), r"$\mathrm{SEM}_n(P_{\max})\,/\,\bar L_n(P_{\max})$, $P_{\max}=10^5$",
+        r"at the largest training size, $P'=P_{\max}=10^5$" "\n" + DRAWS_NMAX + "\n"
+        r"Band: the error of SEM$_n$ at $P_{\max}$ (delta method; at least $1/\sqrt{2(n-1)}$ of it)",
+        "at_Pmax_SEM_vs_ndraws", one_percent_at={"thrust": (6, "left"), "K-random": (190, "right")},
+        legend=dict(loc="lower right", fontsize=6.5), legend_ax=0)
+
+
+# 6. SEM_n(P') / Lbar_n(P') against P', at the largest n ---------------------------------------------------------------
+
+def plot_sem_vs_P():
+    """Plot 6. Inputs: none (reads the same files as plot 4). Output: the files written."""
+    P, curves = draw_curves()
+    assert P[-1] == 10**5
+    note = (DRAWS_DEFS + "\n"
+            r"each curve at its largest number of draws $n=n_{\max}$; marker: its max over $P'$ (the value that the "
+            r"plot of $\mathrm{max}_{P'}$ against $n$ shows at $n_{\max}$)" "\n"
+            + DRAWS_NMAX + "\n"
+            r"Band: the error of SEM$_n(P')$ (delta method; at least $1/\sqrt{2(n-1)}$ of it)")
     fig, axes = plotstyle.figure(aspect=0.62, ncols=2)
     for ax, target in zip(axes, TARGETS):
         handles = []
-        for label, color, Ls in curves:
-            L = Ls[target]
-            ns = np.unique(np.round(np.geomspace(2, len(L), 40)).astype(int))
-            v, e = max_over_P(L, ns)
-            band = ax.fill_between(ns, v - e, v + e, color=color, alpha=0.2, linewidth=0)
-            line, = ax.plot(ns, v, "o-", color=color, markersize=2.5, linewidth=1.1)
+        for _, color, Ls, label_n in curves:
+            L = Ls[target]  # all its draws: n = n_max
+            y = sem_over_mean(L)
+            err = y * sem_rel_err(L)
+            band = ax.fill_between(P, y - err, y + err, color=color, alpha=0.2, linewidth=0)
+            line, = ax.plot(P, y, color=color, linewidth=1.1)
+            j = y.argmax()
+            ax.plot(P[j], y[j], "o", color=color, markersize=4.5, markeredgecolor="white", markeredgewidth=0.6,
+                    zorder=5)
             handles.append((band, line))
         ax.axhline(0.01, linestyle=":", color="0.4", linewidth=1)
-        ax.text(2.2, 0.0108, "1%", color="0.4", fontsize=7, va="bottom")
-        ax.set(xscale="log", yscale="log", xlabel=r"number of draws $n$", title=target)
-    axes[0].set_ylabel(r"$\max_{P'}\ \mathrm{SEM}_n(P')\,/\,\bar L_n(P')$")
-    axes[1].legend(handles, [c[0] for c in curves], loc="lower left", bbox_to_anchor=(0, 0.08), fontsize=6.5)
-    fig.suptitle(title, fontsize=9)
+        x, ha = {"thrust": (1.2, "left"), "K-random": (9e4, "right")}[target]  # where no curve passes
+        ax.text(x, 0.0108, "1%", color="0.4", fontsize=7, va="bottom", ha=ha)
+        ax.set(xscale="log", yscale="log", xlabel=r"training size $P'$", title=target)
+    axes[0].set_ylabel(r"$\mathrm{SEM}_n(P')\,/\,\bar L_n(P')$")
+    axes[1].set_ylim(top=3)  # room for the legend above the curves
+    axes[1].legend(handles, [c[3] for c in curves], loc="upper right", fontsize=6.5)
+    fig.suptitle(DRAWS_TITLE, fontsize=9)
     fig.supxlabel(note, fontsize=6.5, color=plotstyle.INK_2)
-    return plotstyle.save(fig, FIGURES / "max_over_P_SEM_vs_ndraws")
+    return plotstyle.save(fig, FIGURES / "sem_vs_P_at_nmax")
 
 
 if __name__ == "__main__":
-    for plot in (plot_same_test, plot_sem_vs_ntest, plot_sem_vs_ntrain, plot_max_over_P):
+    for plot in (plot_same_test, plot_sem_vs_ntest, plot_sem_vs_ntrain, plot_max_over_P, plot_argmax_P, plot_sem_vs_P,
+                 plot_median_over_P, plot_at_P_max):
         print(*plot())
