@@ -4,7 +4,8 @@ import cupy as cp
 import numpy as np
 
 from NTK_gpu import kernel_panels_gpu, panels_matvec_gpu
-from NTK_spectrum import SIZES, NTKsample_inputFeatures, trusted_k
+from NTK_spectrum import (SIZES, NTKsample_inputFeatures, save_random_tails_pj_equals_lambdaj_method, save_tails,
+                          trusted_k)
 
 
 def top_eigs_gpu(K_panels, m, tol=1e-13, seed=0, max_columns=None, check_columns=512):
@@ -157,3 +158,25 @@ def save_spectra_gpu(feature_path, N, s, depth=4):
         np.save(spec_dir / name, lam)
         np.save(vec_dir / name, U)
         print(spec_dir / name, vec_dir / name)
+
+
+if __name__ == "__main__":
+    # Command line: for each sample s and size N, the GPU spectrum of the sample and of its half (save_spectra_gpu),
+    # then their tails from these _gpu files: the random target's, and each --targets file's (used by
+    # NTK_spectra_gpu.sbatch)
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--features", required=True)
+    parser.add_argument("--N", type=int, nargs="+", required=True)
+    parser.add_argument("--s", type=int, nargs="+", required=True)
+    parser.add_argument("--depth", type=int, default=4)
+    parser.add_argument("--targets", nargs="*", default=[])
+    parser.add_argument("--no-centre", action="store_true")
+    a = parser.parse_args()
+    for s in a.s:
+        for N in a.N:
+            save_spectra_gpu(a.features, N, s, a.depth)
+            save_random_tails_pj_equals_lambdaj_method(a.features, N, s, a.depth, device="gpu")
+            for target in a.targets:
+                save_tails(a.features, target, N, s, a.depth, centre=not a.no_centre, device="gpu")
