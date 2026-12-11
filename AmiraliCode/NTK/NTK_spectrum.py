@@ -199,13 +199,28 @@ def NTKsample_inputFeatures(feature_path, N, s):
 
 
 def save_spectra(feature_path, N, s, depth=4, threads=1, vectors=False):
-    """lambda_k of sample s of size N and of its half, each saved as L<depth>_N<n>_s<s>.npy.
+    """All the eigenvalues of sample s of size N and of its half, on the CPU, saved in files ending in _cpu.
+    Elaboration: the eigenvalues lambda_1 >= ... >= lambda_n of K_ij = K(x_i, x_j) / n, K the NTK (ntk) and
+    x_1, ..., x_n the n events of the sample (n = N) or of its half (n = N/2), standardized (NTKsample_inputFeatures).
 
-    The feature file data/features/<feature type>/<set>.npy at feature_path gives the folder
-    data/spectra/<feature type>/<set>/. vectors=True: also u_1, ..., u_{N/30} of each, the
-    sample's trusted range (for its half too), as the columns of an (n, N/30) array in
-    data/eigvecs/<feature type>/<set>/, same file name (a second eigh, as "evd" cannot give
-    vectors at N = 80,000; see spectrum). A file that exists is skipped.
+    Inputs:
+    feature_path: the feature file data/features/<feature type>/<set>.npy.
+        Elaboration: its first N_STD rows set the standardization; sample s of size N and its half are the rows
+        rows(N, s).
+    N: the sample size, one of SIZES.
+    s: the sample, 0, ..., SAMPLES - 1.
+    depth: the number of hidden layers of the ReLU network whose NTK this is.
+    threads: the number of CPU threads (see spectrum).
+    vectors: True to also save the unit eigenvectors u_1, ..., u_m, m = trusted_k(N) (int(N/30)).
+
+    Output: nothing returned; for the sample and its half, files named L<depth>_N<n>_s<s>_cpu.npy.
+        Elaboration: in data/spectra/<feature type>/<set>/, all n eigenvalues, largest first, shape (n,).
+        vectors=True: also, in data/eigvecs/<feature type>/<set>/, u_1, ..., u_m as the columns of an (n, m) array;
+        the half gets m too, about twice its own trusted range int(N/60). Each file is checked on its own: one that
+        exists is skipped, the other is made.
+
+    Method: spectrum: all n eigenvalues by LAPACK's "evd"; vectors=True: a second eigh, by "evr", for the top m.
+    Elaboration: "evd" cannot give vectors at N = 80,000 (see spectrum).
     """
     assert N // 2 not in SIZES, f"the half's file (n = {N // 2}) would clash with the samples of size {N // 2}"
     feature_path = Path(feature_path)
@@ -215,7 +230,7 @@ def save_spectra(feature_path, N, s, depth=4, threads=1, vectors=False):
     if vectors:
         vec_dir.mkdir(parents=True, exist_ok=True)
     for X in NTKsample_inputFeatures(feature_path, N, s):
-        spec, vec = spec_dir / f"L{depth}_N{len(X)}_s{s}.npy", vec_dir / f"L{depth}_N{len(X)}_s{s}.npy"
+        spec, vec = spec_dir / f"L{depth}_N{len(X)}_s{s}_cpu.npy", vec_dir / f"L{depth}_N{len(X)}_s{s}_cpu.npy"
         if spec.exists():
             print(spec, "exists, skipped")
         else:
@@ -228,17 +243,35 @@ def save_spectra(feature_path, N, s, depth=4, threads=1, vectors=False):
             print(vec)
 
 
-def save_tails(feature_path, target_path, N, s, depth=4, centre=True):
-    """T(k) = sum_{j >= k} p_j of a target, k = 1, ..., N/30, on sample s of size N and on its half,
-    each saved as L<depth>_N<n>_s<s>.npy in data/tails/<feature type>/<set>/<target>/.
+def save_tails(feature_path, target_path, N, s, depth=4, centre=True, device="gpu"):
+    """A target's tail T(k) = sum_{j >= k} p_j, k = 1, ..., m (m = trusted_k(N)), on sample s of size N and on its
+    half, from the eigenvectors that the GPU or the CPU saved.
+    Elaboration: p_j = (u_j . (y - y_mean))^2 / n is the target's power in the unit eigenvector u_j (target_power),
+    y the target's values on the n events of the sample (n = N) or of its half (n = N/2).
 
-    target_path: data/targets/<target>/<set>.npy, one value per row of the feature file at
-    feature_path. centre=True: the target is centred by y_mean, its mean over the
-    standardization rows; centre=False: y_mean = 0, and the folder is <target>_uncentred/.
-    Uses the vectors u_1, ..., u_{N/30} that save_spectra(vectors=True) saved: summed over all
-    k, p_k = mean((y - y_mean)^2), so T(k) = mean((y - y_mean)^2) - sum_{j < k} p_j. A file
-    that exists is skipped.
+    Inputs:
+    feature_path: the feature file data/features/<feature type>/<set>.npy.
+        Elaboration: only its number of rows and its place are used: the eigenvectors are read from, and the tails
+        written to, folders named after it. Sample s of size N and its half are the rows rows(N, s).
+    target_path: the target file data/targets/<target>/<set>.npy, one value per row of the feature file.
+        Elaboration: <target>, the name of its folder (e.g. thrust), names the output folder.
+    N: the sample size, one of SIZES.
+    s: the sample, 0, ..., SAMPLES - 1.
+    depth: the number of hidden layers (the L<depth> in the file names).
+    centre: True to centre the target by y_mean, its mean over the first N_STD rows (the standardization rows).
+        Elaboration: False: y_mean = 0, and the output folder is <target>_uncentred/.
+    device: "gpu" or "cpu": whose eigenvectors are read, save_spectra_gpu's (NTK_spectrum_gpu.py) or save_spectra's.
+        Elaboration: the file L<depth>_N<n>_s<s>_<device>.npy in data/eigvecs/<feature type>/<set>/; for either
+        device an (n, m) array, its columns u_1, ..., u_m.
+
+    Output: nothing returned; for the sample and its half, a file L<depth>_N<n>_s<s>_<device>.npy in
+    data/tails/<feature type>/<set>/<target>/, holding T(1), ..., T(m), shape (m,). A file that exists is skipped.
+
+    Method: T(k) = mean((y - y_mean)^2) - sum_{j < k} p_j, the mean over the n events.
+    Elaboration: the n eigenvectors u_1, ..., u_n are an orthonormal basis, so sum_{j=1}^{n} p_j = mean((y - y_mean)^2):
+    the tail is the total minus the head, and the head needs only u_1, ..., u_{k-1}.
     """
+    assert device in ("cpu", "gpu"), f"device is 'cpu' or 'gpu', not {device!r}"
     feature_path, target_path = Path(feature_path), Path(target_path)
     y = np.load(target_path, mmap_mode="r")
     assert len(y) == len(np.load(feature_path, mmap_mode="r")), "target and features differ in rows"
@@ -248,7 +281,7 @@ def save_tails(feature_path, target_path, N, s, depth=4, centre=True):
     out_dir = feature_path.parents[2] / "tails" / feature_path.parent.name / feature_path.stem / target
     out_dir.mkdir(parents=True, exist_ok=True)
     for r in rows(N, s):
-        name = f"L{depth}_N{r.stop - r.start}_s{s}.npy"
+        name = f"L{depth}_N{r.stop - r.start}_s{s}_{device}.npy"
         if (out_dir / name).exists():
             print(out_dir / name, "exists, skipped")
             continue
@@ -258,25 +291,59 @@ def save_tails(feature_path, target_path, N, s, depth=4, centre=True):
         print(out_dir / name)
 
 
-def save_random_tails_pj_equals_lambdaj_method(feature_path, N, s, depth=4):
-    """T(k) = sum_{j >= k} lambda_j of sample s of size N and of its half, k = 1, ..., N/30, each saved as
-    L<depth>_N<n>_s<s>.npy in data/tails/<feature type>/<set>/random_pj_equals_lambdaj_method/.
+def save_random_tails_pj_equals_lambdaj_method(feature_path, N, s, depth=4, device="gpu"):
+    """The K-random target's tail T(k) = sum_{j >= k} lambda_j, k = 1, ..., m (m = trusted_k(N)), on sample s of size
+    N and on its half, from the eigenvalues that the GPU or the CPU saved.
+    Elaboration: the K-random target f is drawn from a Gaussian process with covariance K(x, x'). Averaged over draws
+    of f, its power in the unit eigenvector u_j, (u_j . f)^2 / n, is u_j^T K u_j / n = lambda_j exactly, on any n
+    events: so p_j = lambda_j, and no draw and no eigenvectors are needed.
 
-    The random target with p_j = lambda_j: its power averaged over draws, exact on any events, so
-    no draw and no eigenvectors are needed. Uses all n of the lambda_k that save_spectra saved
-    (the feature file itself is not read). A file that exists is skipped.
+    Inputs:
+    feature_path: the feature file data/features/<feature type>/<set>.npy.
+        Elaboration: the spectra are read from, and the tails written to, folders named after it. With device="gpu"
+        the events of sample s and of its half are read too, for the trace (Method), and its first N_STD rows for
+        their standardization.
+    N: the sample size, one of SIZES.
+    s: the sample, 0, ..., SAMPLES - 1.
+    depth: the number of hidden layers of the ReLU network whose NTK this is.
+    device: "gpu" or "cpu": whose eigenvalues are read, save_spectra_gpu's (NTK_spectrum_gpu.py) or save_spectra's.
+        Elaboration: the file L<depth>_N<n>_s<s>_<device>.npy in data/spectra/<feature type>/<set>/. The CPU's holds
+        all n eigenvalues, the GPU's only the top m.
+
+    Output: nothing returned; for the sample and its half, a file L<depth>_N<n>_s<s>_<device>.npy in
+    data/tails/<feature type>/<set>/random_pj_equals_lambdaj_method/, holding T(1), ..., T(m), shape (m,). A file
+    that exists is skipped.
+
+    Method: "cpu": the sum of the eigenvalues from the smallest up (tail_sum). "gpu": T(k) = tr - sum_{j < k} lambda_j,
+    tr the trace of K(x_i, x_j) / n, which is the mean of K(x, x) over the n events (ntk_diag).
+    Elaboration: the n eigenvalues of a matrix sum to its trace, so the tail is the trace minus the head, as in
+    save_tails, and the head needs only lambda_1, ..., lambda_{k-1}. ntk_diag's K(x, x) is the diagonal the GPU's
+    matrix has (to 2e-15), since ntk sets the angle of an event with itself to 0. The subtraction costs precision
+    where T(k) is small next to tr: T(m) is 0.4% of tr (sample 0, N = 80,000 and its half). Rounding then gives about
+    1e-12 of T(k) at most (measured on sample 0's CPU spectra), and the GPU's eigenvalues, each within 1e-13 lambda_1
+    of an exact one (top_eigs_gpu), at most 3e-8 of T(m).
     """
+    assert device in ("cpu", "gpu"), f"device is 'cpu' or 'gpu', not {device!r}"
     feature_path = Path(feature_path)
     spec_dir = feature_path.parents[2] / "spectra" / feature_path.parent.name / feature_path.stem
     out_dir = (feature_path.parents[2] / "tails" / feature_path.parent.name / feature_path.stem
                / "random_pj_equals_lambdaj_method")
     out_dir.mkdir(parents=True, exist_ok=True)
-    for n in (N, N // 2):
-        name = f"L{depth}_N{n}_s{s}.npy"
+    X_pair = None  # "gpu": the events of the sample and of its half, standardized; read once a file is to be made
+    for i, n in enumerate((N, N // 2)):  # the sample (i = 0), then its half (i = 1)
+        name = f"L{depth}_N{n}_s{s}_{device}.npy"
         if (out_dir / name).exists():
             print(out_dir / name, "exists, skipped")
             continue
-        np.save(out_dir / name, tail_sum(np.load(spec_dir / name))[: trusted_k(N)])
+        lam = np.load(spec_dir / name)
+        if device == "cpu":
+            T = tail_sum(lam)[: trusted_k(N)]  # all n eigenvalues: summed from the smallest up
+        else:
+            if X_pair is None:
+                X_pair = NTKsample_inputFeatures(feature_path, N, s)
+            # the top m eigenvalues only: T(k) = tr - (lambda_1 + ... + lambda_{k-1}), tr = the mean of K(x, x)
+            T = ntk_diag(X_pair[i], depth).mean() - np.concatenate([[0.0], np.cumsum(lam)[:-1]])
+        np.save(out_dir / name, T)
         print(out_dir / name)
 
 if __name__ == "__main__":
@@ -296,4 +363,4 @@ if __name__ == "__main__":
     for N in a.N:
         save_spectra(a.features, N, a.s, a.depth, a.threads, a.vectors)
         for target in a.targets:
-            save_tails(a.features, target, N, a.s, a.depth, centre=not a.no_centre)
+            save_tails(a.features, target, N, a.s, a.depth, centre=not a.no_centre, device="cpu")

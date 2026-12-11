@@ -121,9 +121,9 @@ def save_spectra_gpu(feature_path, N, s, depth=4):
     in files ending in _gpu.
     Elaboration: save_spectra(feature_path, N, s, depth, vectors=True) (NTK_spectrum.py) on the GPU, with two
     differences: only the top m eigenvalues are saved (save_spectra saves all n), and the file names end in _gpu,
-    which keeps them apart from the CPU's files. Code that needs all n eigenvalues (tail_sum in
-    save_random_tails_pj_equals_lambdaj_method; tail_samples and richardson_samples in post_processing_specs.py)
-    cannot use these files, and save_tails, which reads L<depth>_N<n>_s<s>.npy, does not see them.
+    which keeps them apart from the CPU's files (ending in _cpu). The tails come from these files by save_tails and
+    save_random_tails_pj_equals_lambdaj_method with device="gpu" (NTK_spectrum.py); code that sums all n eigenvalues
+    (tail_samples in post_processing_specs.py) cannot use them.
 
     Inputs:
     feature_path: the feature file data/features/<feature type>/<set>.npy.
