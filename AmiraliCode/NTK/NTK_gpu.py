@@ -7,9 +7,10 @@ def kernel_panels_gpu(X, depth=4, panel_width=2048, rows=8192):
     """The NTK (neural tangent kernel) matrix of P events on the GPU, K[a, a'] = K(x_a, x_a'), x_a = X[a] (K(x, x')
     from ntk in NTK_spectrum.py, with its defaults sw2 = 2, sb2 = 0.1): its lower triangle, stored as column panels
     (each panel's top square is stored in full). Used for K_P, the matrix of the KRR training events
-    (cholesky_train_gpu in KRR_gpu.py), and for the spectrum of a sample of N = P events (NTK_spectrum_gpu.py, to be
-    written). The spectrum's matrix is K / N (kernel_matrix in NTK_spectrum.py); its eigenvalues are those of K
-    divided by N, with the same eigenvectors. So the panels hold K itself, and the caller divides the eigenvalues by N.
+    (cholesky_train_gpu in KRR_gpu.py), and for the spectrum of a sample of N = P events (top_eigs_gpu in
+    NTK_spectrum_gpu.py). The spectrum's matrix is K / N (kernel_matrix in NTK_spectrum.py); its eigenvalues are
+    those of K divided by N, with the same eigenvectors. So the panels hold K itself, and the caller divides the
+    eigenvalues by N.
 
     Inputs: X, the P events, standardized (each of the 337 efpV3D20 features shifted and scaled, as by
     KRRrun_inputFeatures or NTKsample_inputFeatures): a float64 cupy array, P x 337, one event per row; event a is
