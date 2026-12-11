@@ -1,6 +1,76 @@
 import cupy as cp
 
-from NTK_spectrum import ntk
+from NTK_spectrum import SB2, SW2
+
+# A GPU kernel (a function compiled for the GPU and run by many threads in parallel; not the NTK kernel) that does
+# one layer of ntk (NTK_spectrum.py: the loop body of ntk, with arccos_relu) for the entries Sigma(x, x') and K(x, x')
+# of every pair of events at once, in one pass over the GPU memory; ntk_gpu updates Sigma(x, x) and Sigma(x', x')
+# itself. Each thread takes one pair: row i // n2, column i % n2 of the block (i counts the pairs row by row; n2 is
+# the number of columns). Its inputs are Sigma(x, x), Sigma(x', x') (s11, s22) and its entries of Sigma(x, x') and
+# K (s12, k), which it overwrites with the next layer's.
+# The operations and their order are those of ntk, so the result is the same to the last bit. This needs two things:
+# - Each +, -, *, / is a CUDA function that rounds it on its own, as ntk's array operations do: __dadd_rn(a, b) = a + b,
+#   __dsub_rn(a, b) = a - b, __dmul_rn(a, b) = a * b, __ddiv_rn(a, b) = a / b. Written a * b + c, the compiler would
+#   fuse the product and the sum into one rounding, which changes the last bits.
+# - cos^2 is pow(c, 2.0), as cupy computes cos**2 (c * c differs in the last bit).
+# The constants are np.pi and 2 * np.pi, written out in full.
+_NTK_LAYER = cp.ElementwiseKernel(
+    "float64 s11, float64 s22, float64 sw2, float64 sb2, int64 n2, int64 offset",
+    "float64 s12, float64 k",
+    """
+    // __dadd_rn, __dsub_rn, __dmul_rn, __ddiv_rn: a + b, a - b, a * b, a / b
+    double norm = sqrt(__dmul_rn(s11, s22));                           // norm = sqrt(s11 * s22)
+    double c = __ddiv_rn(s12, norm);                                   // c = cos theta = s12 / norm
+    c = c < -1.0 ? -1.0 : (c > 1.0 ? 1.0 : c);                         // clipped to [-1, 1]
+    if ((long long)(i % n2) - (long long)(i / n2) == offset) c = 1.0;  // the same event: cos theta = 1 exactly
+    double theta = acos(c);
+    double pi_minus_theta = __dsub_rn(3.141592653589793, theta);       // pi - theta
+    // relu_relu = norm * (sqrt(1 - c^2) + (pi - theta) * c) / (2 pi), with sqrt(1 - c^2) = sin theta
+    double relu_relu = __ddiv_rn(__dmul_rn(norm, __dadd_rn(sqrt(__dsub_rn(1.0, pow(c, 2.0))),
+                                                           __dmul_rn(pi_minus_theta, c))), 6.283185307179586);
+    double step_step = __ddiv_rn(pi_minus_theta, 6.283185307179586);  // step_step = (pi - theta) / (2 pi)
+    s12 = __dadd_rn(__dmul_rn(sw2, relu_relu), sb2);                   // Sigma = sw2 * relu_relu + sb2
+    k = __dadd_rn(__dmul_rn(__dmul_rn(k, sw2), step_step), s12);       // K = K * sw2 * step_step + Sigma
+    """,
+    "ntk_layer",
+)
+
+
+def ntk_gpu(X1, X2, depth=4, sw2=SW2, sb2=SB2, offset=None):
+    """ntk (NTK_spectrum.py) on the GPU with each layer in one GPU kernel (_NTK_LAYER, a function compiled for the
+    GPU; not the NTK kernel): the same numbers, bit for bit, about 4 times faster.
+    Elaboration: ntk on cupy arrays runs each layer as about twenty array operations, each a pass over the GPU
+    memory; here _NTK_LAYER does a layer's operations for every pair of events at once, in the same order and with
+    the same rounding.
+
+    Inputs:
+    X1: the events x, standardized, one per row: a float64 cupy array, n x n0 (n0 = 337 features).
+    X2: the events x', the same way: n' x n0.
+    depth: the number of hidden layers of the ReLU network whose NTK this is.
+    sw2: the variance of the network's weights, as in ntk.
+    sb2: the variance of its biases, as in ntk.
+    offset: as in ntk: when X1 is a block of X2's rows, X1[a] = X2[a + offset], and each pair of an event with itself
+        gets theta = 0 exactly. None: no event is in both.
+
+    Output:
+    K: the NTK matrix K(x, x'), a float64 cupy array, n x n'.
+    """
+    n0 = X1.shape[1]
+    # the start, as in ntk
+    Sigma12 = sw2 * (X1 @ X2.T) / n0 + sb2
+    Sigma11 = sw2 * cp.einsum("ij,ij->i", X1, X1) / n0 + sb2
+    Sigma22 = sw2 * cp.einsum("ij,ij->i", X2, X2) / n0 + sb2
+    K = Sigma12.copy()
+    # _NTK_LAYER marks a pair as the same event when its column minus its row equals offset. offset = None is
+    # replaced by n' (= n2): column minus row is at most n' - 1, so no pair is marked.
+    n2 = X2.shape[0]
+    offset = n2 if offset is None else offset
+    for _ in range(depth):
+        # Sigma12 and K are overwritten with the next layer's; Sigma11[:, None] and Sigma22[None, :] give each pair
+        # its row's Sigma(x, x) and its column's Sigma(x', x')
+        _NTK_LAYER(Sigma11[:, None], Sigma22[None, :], sw2, sb2, n2, offset, Sigma12, K)
+        Sigma11, Sigma22 = sw2 * Sigma11 / 2 + sb2, sw2 * Sigma22 / 2 + sb2
+    return K
 
 
 def kernel_panels_gpu(X, depth=4, panel_width=2048, rows=8192):
@@ -21,8 +91,8 @@ def kernel_panels_gpu(X, depth=4, panel_width=2048, rows=8192):
     depth: the number of hidden layers of the ReLU network whose NTK this is.
     panel_width: the number of columns per panel.
     rows: the number of rows of a panel computed at once.
-        Elaboration: it caps the GPU memory used, since ntk's intermediate arrays take about 9 times the memory of the
-        block it returns.
+        Elaboration: it caps the GPU memory used, since ntk_gpu's intermediate arrays take about 3 times the memory of
+        the block it returns.
 
     Output:
     K_panels: a list of float64 cupy arrays; panel k = K[k0:, k0 : k0 + panel_width], with k0 = k * panel_width.
@@ -30,8 +100,7 @@ def kernel_panels_gpu(X, depth=4, panel_width=2048, rows=8192):
         last panel may be narrower. A panel's top square (its first rows, as many as it has columns) is stored in
         full: above the diagonal it holds the mirror image of the entries below it.
 
-    Method: the entries come from ntk, used unchanged, which runs on the GPU when given cupy arrays.
-    Elaboration: ntk calls numpy functions, and numpy hands each call on cupy arrays to cupy, which runs it on the GPU.
+    Method: the entries come from ntk_gpu, which gives the same numbers as ntk, bit for bit.
 
     Why panels: all of K takes 8 P^2 bytes (8 bytes per float64 entry), so 80 GB at P = 1e5: all the memory of an
     80 GB GPU. K is symmetric, so its lower triangle holds all of it, in about half the memory.
@@ -45,20 +114,20 @@ def kernel_panels_gpu(X, depth=4, panel_width=2048, rows=8192):
         b = min(panel_width, P - k0)  # the panel's number of columns: panel_width, or what is left (last panel)
         # GPU memory for the rows k0, ..., P - 1 and the columns k0, ..., k0 + b - 1: row i of the panel is event
         # k0 + i. Its top b x b square is filled in full: above the diagonal it holds the mirror image of the
-        # entries below it (K is symmetric; computed by ntk, not copied, so equal to them up to rounding).
+        # entries below it (K is symmetric; computed by ntk_gpu, not copied, so equal to them up to rounding).
         K_panel = cp.empty((P - k0, b))
-        # ntk's intermediate arrays take about 9 times the memory of the block it returns, so the panel is filled
+        # ntk_gpu's intermediate arrays take about 3 times the memory of the block it returns, so the panel is filled
         # `rows` rows at a time, from the diagonal down
         for r in range(k0, P, rows):
             # The block computed now holds the rows r, ..., r + rows - 1 of K (row i of the block is event r + i)
-            # and the panel's columns (column c is event k0 + c). ntk's offset marks the entries that pair an event
+            # and the panel's columns (column c is event k0 + c). ntk_gpu's offset marks the entries that pair an event
             # with itself, whose angle it sets to exactly 0: row i and column c are the same event when
             # c = i + (r - k0), so offset = r - k0. Only blocks that reach the diagonal (r - k0 < b) contain such
             # entries; for the others, offset is None.
             offset = r - k0 if r - k0 < b else None
             # into the panel's rows from r - k0 on (near the bottom the slices stop at P, so the last block is
             # shorter)
-            K_panel[r - k0 : r - k0 + rows] = ntk(X[r : r + rows], X[k0 : k0 + b], depth, offset=offset)
+            K_panel[r - k0 : r - k0 + rows] = ntk_gpu(X[r : r + rows], X[k0 : k0 + b], depth, offset=offset)
         K_panels.append(K_panel)
     return K_panels
 

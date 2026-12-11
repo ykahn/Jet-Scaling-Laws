@@ -24,6 +24,7 @@ Rorqual, a folder in /scratch).
 
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -57,6 +58,24 @@ def group_draws(g, n_test, mean, sd, y_mean):
         yield (F[train] - mean) / sd, y[train] - y_mean, (F[test] - mean) / sd, y[test] - y_mean
 
 
+def read_ahead(items):
+    """The items of an iterator, each taken from it while the caller works on the one before (a generator).
+
+    Inputs: items: an iterator; here, the pairs (g, draw), with draw from group_draws(g, ...).
+    Output: the same items, in the same order.
+    Method: a second thread takes the next item while the caller works on the current one.
+    Elaboration: here it reads and standardizes the next draw's events (numpy, on the CPU) while krr_gpu works on the
+    current draw on the GPU; numpy releases Python's global interpreter lock during its array work, so the two threads
+    run at the same time. When the caller stops early, the item being taken is finished first (one more draw read).
+    """
+    end = object()  # what next returns once items is used up (no item can be this object)
+    with ThreadPoolExecutor(1) as pool:
+        future = pool.submit(next, items, end)
+        while (item := future.result()) is not end:
+            future = pool.submit(next, items, end)  # the next item, taken while the caller works on this one
+            yield item
+
+
 def draws(n_test, groups, budget):
     """Draws of N_T = n_test test events each, from the given groups in turn, until the time budget is spent.
 
@@ -64,7 +83,9 @@ def draws(n_test, groups, budget):
     the time so far plus 1.2 times the longest draw so far stays within the budget.
     Output: nothing returned. After each draw, OUT/draws_NT<n_test>.npz is written again with all draws so far:
     P_array (the 241 checkpoints P'), L_thrust and L_K-random (shape (n, 241): L_<target>[k, j] is draw k's loss at
-    P' = P_array[j]), and seconds (each draw's time).
+    P' = P_array[j]), and seconds (each draw's time: krr_gpu's, without reading the events).
+    Method: krr_gpu on each draw in turn; the next draw's events are read and standardized on the CPU meanwhile
+    (read_ahead), so the GPU waits for them only when reading takes longer than krr_gpu.
     """
     from KRR_gpu import krr_gpu  # imported here: it needs cupy, which only the GPU job has
 
@@ -73,18 +94,20 @@ def draws(n_test, groups, budget):
     y_mean = np.load(STD_TARGETS, mmap_mode="r")[:N_STD].mean()
     L = {"thrust": [], "K-random": []}
     seconds = []
-    for g in groups:
-        for X_train, y_train, X_test, y_test in group_draws(g, n_test, mean, sd, y_mean):
-            if seconds and time.perf_counter() - t0 + 1.2 * max(seconds) > budget:
-                return
-            t = time.perf_counter()
-            res = krr_gpu(X_train, y_train, X_test, y_test)
-            for target in L:
-                L[target].append(res["L_" + target])
-            seconds.append(time.perf_counter() - t)
-            np.savez(OUT / f"draws_NT{n_test}.npz", P_array=res["P_array"], seconds=np.array(seconds),
-                     **{"L_" + t: np.array(v) for t, v in L.items()})
-            print(f"draw {len(seconds)} (group {g}): {seconds[-1]:.0f} s", flush=True)
+    # all the groups' draws in turn, each with its group's number; read_ahead reads the next draw while krr_gpu
+    # works on the current one
+    all_draws = ((g, draw) for g in groups for draw in group_draws(g, n_test, mean, sd, y_mean))
+    for g, (X_train, y_train, X_test, y_test) in read_ahead(all_draws):
+        if seconds and time.perf_counter() - t0 + 1.2 * max(seconds) > budget:
+            return
+        t = time.perf_counter()
+        res = krr_gpu(X_train, y_train, X_test, y_test)
+        for target in L:
+            L[target].append(res["L_" + target])
+        seconds.append(time.perf_counter() - t)
+        np.savez(OUT / f"draws_NT{n_test}.npz", P_array=res["P_array"], seconds=np.array(seconds),
+                 **{"L_" + t: np.array(v) for t, v in L.items()})
+        print(f"draw {len(seconds)} (group {g}): {seconds[-1]:.0f} s", flush=True)
     print("out of events: add groups", flush=True)
 
 

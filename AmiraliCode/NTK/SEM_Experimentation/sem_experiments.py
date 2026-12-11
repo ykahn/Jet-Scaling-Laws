@@ -106,7 +106,7 @@ def many_training_sets(size=100):
         # e^2 of every test event at P' = size (the whole set), for both targets; then their mean: the set's loss
         err2 = test_errors_gpu(L_panels, Xs, X_test, np.array([size]), tuple(L), z, y_test)
         for target in L:
-            L[target].append(err2[target][0].mean())
+            L[target].append(float(err2[target][0].mean()))  # err2 is a cupy array: float() copies its mean to the CPU
     return {"L_" + t: np.array(v) for t, v in L.items()}
 
 
