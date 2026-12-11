@@ -149,9 +149,12 @@ def train_labels_gpu(L_panels, y_train, panel_width=2048):
     return forward_solve_gpu(L_panels, z.copy(), panel_width)[:, 0]
 
 
-def test_errors_gpu(L_panels, X_train, X_test, P_array, target, z=None, y_test=None, depth=4, panel_width=2048,
+def test_errors_gpu(L_panels, X_train, X_test, P_array, targets, z=None, y_test=None, depth=4, panel_width=2048,
                     rows=2048):
-    """test_errors (KRR.py) on the GPU: each test event's squared error e^2 at the training sizes P' in P_array.
+    """test_errors (KRR.py) on the GPU, for several targets at once: each test event's squared error e^2 at the
+    training sizes P' in P_array.
+    Elaboration: k and W (defined under Output) do not depend on the target, so they are computed once for all the
+    targets given.
 
     Inputs:
     L_panels: the Cholesky factor L of K_P, as the list of panels from cholesky_train_gpu.
@@ -162,18 +165,20 @@ def test_errors_gpu(L_panels, X_train, X_test, P_array, target, z=None, y_test=N
         with itself).
     P_array: the training sizes P', increasing integers, at most P.
         Elaboration: the fit at P' uses the first P' training events, a = 0, ..., P' - 1.
-    target: "thrust" (the fit to the labels y_i, thrust in our runs) or "K-random" (random targets, no labels).
-        Elaboration: their squared errors are defined under Output.
-    z: train_labels_gpu's output; needed only for target "thrust".
+    targets: a tuple of targets, each "thrust" (the fit to the labels y_i, thrust in our runs) or "K-random" (random
+        targets, no labels).
+        Elaboration: one target is a tuple of one, ("thrust",). Their squared errors are defined under Output.
+    z: train_labels_gpu's output; needed only if "thrust" is in targets.
     y_test: the n test labels y_i, minus the same mean as the training labels: a numpy array.
-        Elaboration: needed only for target "thrust".
+        Elaboration: needed only if "thrust" is in targets.
     depth: the number of hidden layers of the ReLU network whose NTK this is, as given to cholesky_train_gpu.
     panel_width: the number of columns per panel; it must be the value given to cholesky_train_gpu.
     rows: the number of training events whose kernel values K(x_a, x_i) are computed at once, as in kernel_panels_gpu.
         Elaboration: one block of rows of k (k is defined under Output).
 
     Output:
-    err2: a numpy array of shape (len(P_array), n): err2[j, i] is test event i's e^2 at P' = P_array[j].
+    err2: a dict with one numpy array per target, of shape (len(P_array), n): err2[target][j, i] is test event i's e^2
+        for that target at P' = P_array[j].
         Elaboration: k[a, i] = K(x_a, x_i), the kernel between training event a and test event i, and W = L^{-1} k;
         column i of W is w(x_i). The fit on the first P' events at x_i is f_P'(x_i) = sum_{a < P'} w_a(x_i) z_a.
         Then:
@@ -189,7 +194,7 @@ def test_errors_gpu(L_panels, X_train, X_test, P_array, target, z=None, y_test=N
 
     Stops (AssertionError) if some e^2 of target "K-random" comes out negative: it is a squared length.
     """
-    assert target in ("thrust", "K-random"), target
+    assert all(target in ("thrust", "K-random") for target in targets), targets
     P, n = len(X_train), len(X_test)
     # k, shape (P, n), computed `rows` training events at a time, since ntk's intermediate arrays take about 9
     # times the block. Assumed: no event is in both sets, so ntk's offset (for an event paired with itself) is not
@@ -200,28 +205,31 @@ def test_errors_gpu(L_panels, X_train, X_test, P_array, target, z=None, y_test=N
     W = forward_solve_gpu(L_panels, k, panel_width)  # W = L^{-1} k, written over k
     Kxx = ntk_diag(X_test, depth)  # K(x_i, x_i) of each test event
     y = None if y_test is None else cp.asarray(y_test, dtype=np.float64)
-    # The same running sums as in test_errors. `total` holds, for each test event, the sum over a < P' of
-    # z_a w_a(x_i) (thrust) or of w_a(x_i)^2 (K-random). At each P', the terms of the training events
-    # a = start, ..., stop - 1 (since the previous P') are added, then the errors are recorded.
-    total, err2 = cp.zeros(n), cp.empty((len(P_array), n))
-    start = 0
-    for j, stop in enumerate(P_array):
-        Wj = W[start:stop]
-        if target == "thrust":
-            total += z[start:stop] @ Wj  # now f_P'(x_i), with P' = stop
-            err2[j] = (total - y) ** 2
-        elif target == "K-random":
-            total += cp.einsum("ai,ai->i", Wj, Wj)  # now sum_{a < P'} w_a(x_i)^2, with P' = stop
-            err2[j] = Kxx - total
-        start = stop
-    err2 = cp.asnumpy(err2)
-    # e^2_K-random is the squared distance from x_i's kernel feature vector to the span of the first P' training
-    # events' vectors, so it must not be negative. Checked here, on the CPU: a whole-array test on the GPU (.all(),
-    # .min()) would need cupy's CUB reductions, which fail to compile with our CUDA 12.6.
-    if target == "K-random":
-        negative = (err2 < 0).any(axis=1)  # one entry per P'
-        assert not negative.any(), f"e^2_K-random < 0 at P' = {P_array[negative.argmax()]}"
-    return err2
+    out = {}  # the output err2, one array per target
+    for target in targets:
+        # The same running sums as in test_errors. `total` holds, for each test event, the sum over a < P' of
+        # z_a w_a(x_i) (thrust) or of w_a(x_i)^2 (K-random). At each P', the terms of the training events
+        # a = start, ..., stop - 1 (since the previous P') are added, then the errors are recorded.
+        total, err2 = cp.zeros(n), cp.empty((len(P_array), n))
+        start = 0
+        for j, stop in enumerate(P_array):
+            Wj = W[start:stop]
+            if target == "thrust":
+                total += z[start:stop] @ Wj  # now f_P'(x_i), with P' = stop
+                err2[j] = (total - y) ** 2
+            elif target == "K-random":
+                total += cp.einsum("ai,ai->i", Wj, Wj)  # now sum_{a < P'} w_a(x_i)^2, with P' = stop
+                err2[j] = Kxx - total
+            start = stop
+        err2 = cp.asnumpy(err2)
+        # e^2_K-random is the squared distance from x_i's kernel feature vector to the span of the first P' training
+        # events' vectors, so it must not be negative. Checked here, on the CPU: a whole-array test on the GPU
+        # (.all(), .min()) would need cupy's CUB reductions, which fail to compile with our CUDA 12.6.
+        if target == "K-random":
+            negative = (err2 < 0).any(axis=1)  # one entry per P'
+            assert not negative.any(), f"e^2_K-random < 0 at P' = {P_array[negative.argmax()]}"
+        out[target] = err2
+    return out
 
 
 def krr_gpu(X_train, y_train, X_test, y_test, depth=4, panel_width=2048, chunk=10_000):
@@ -255,6 +263,7 @@ def krr_gpu(X_train, y_train, X_test, y_test, depth=4, panel_width=2048, chunk=1
     "e2_<target>": each test event's e^2 at the P' in P_array_coarse.
 
     Method: krr_cpu's, with cholesky_train_gpu, train_labels_gpu and test_errors_gpu in place of the CPU functions.
+    Elaboration: one test_errors_gpu call per chunk of test events gives both targets' errors.
 
     Memory: everything must fit on one 80 GB H100; at P = 1e5 and chunk = 1e4, about 60 GB in all.
     Elaboration: L takes 41 GB; each chunk adds its kernel block k (P x chunk numbers, 8 GB), the product L_21 W_1
@@ -266,7 +275,7 @@ def krr_gpu(X_train, y_train, X_test, y_test, depth=4, panel_width=2048, chunk=1
     X_train, X_test = cp.asarray(X_train, dtype=np.float64), cp.asarray(X_test, dtype=np.float64)
     L_panels, rho = cholesky_train_gpu(X_train, depth, panel_width)
     z = train_labels_gpu(L_panels, y_train, panel_width)
-    # From here on as in krr_cpu, with test_errors_gpu in place of test_errors.
+    # From here on: the test events, a chunk at a time, for both targets.
     n = len(X_test)
     P_array = checkpoints(len(X_train))
     # P_array_coarse: the first P' in P_array at or above each 10-per-decade checkpoint (exactly those
@@ -274,20 +283,23 @@ def krr_gpu(X_train, y_train, X_test, y_test, depth=4, panel_width=2048, chunk=1
     rows = np.unique(np.searchsorted(P_array, checkpoints(len(X_train), 10)))
     P_array_coarse = P_array[rows]
     out = dict(P_array=P_array, P_array_coarse=P_array_coarse, rho=rho)
-    for target in ("thrust", "K-random"):
-        sum1, sum2 = np.zeros(len(P_array)), np.zeros(len(P_array))  # sums over test events of e^2 and (e^2)^2
-        e2 = np.empty((len(P_array_coarse), n))
-        for i in range(0, n, chunk):
-            c = slice(i, i + chunk)  # this chunk: the test events i, ..., i + chunk - 1 (fewer in the last chunk)
-            # err2[j, m] = e^2 of the chunk's m-th test event at P' = P_array[j], a numpy array. test_errors_gpu
-            # builds the chunk's kernel block k (P x chunk) and solves W = L^{-1} k on every call, so each chunk
-            # does this twice, once per target, as krr_cpu does: double the work, for simpler code.
-            err2 = test_errors_gpu(L_panels, X_train, X_test[c], P_array, target, z, y_test[c], depth, panel_width)
-            sum1 += err2.sum(axis=1)
-            sum2 += (err2**2).sum(axis=1)
-            e2[:, c] = err2[rows]  # each test event's e^2 is kept at the coarse checkpoints only
-        out["L_" + target] = sum1 / n
+    targets = ("thrust", "K-random")
+    # for each target: the sums over test events of e^2 and of (e^2)^2, and each test event's e^2 at P_array_coarse
+    sum1 = {target: np.zeros(len(P_array)) for target in targets}
+    sum2 = {target: np.zeros(len(P_array)) for target in targets}
+    e2 = {target: np.empty((len(P_array_coarse), n)) for target in targets}
+    for i in range(0, n, chunk):
+        c = slice(i, i + chunk)  # this chunk: the test events i, ..., i + chunk - 1 (fewer in the last chunk)
+        # err2: a dict of numpy arrays, one per target; err2[target][j, m] = e^2 of the chunk's m-th test event at
+        # P' = P_array[j].
+        err2 = test_errors_gpu(L_panels, X_train, X_test[c], P_array, targets, z, y_test[c], depth, panel_width)
+        for target in targets:
+            sum1[target] += err2[target].sum(axis=1)
+            sum2[target] += (err2[target] ** 2).sum(axis=1)
+            e2[target][:, c] = err2[target][rows]  # each test event's e^2 is kept at the coarse checkpoints only
+    for target in targets:
+        out["L_" + target] = sum1[target] / n
         # SEM = sigma / sqrt(n), sigma^2 = <(e^2)^2> - <e^2>^2 over the n test events
-        out["SEM_L_" + target] = np.sqrt((sum2 / n - (sum1 / n) ** 2) / n)
-        out["e2_" + target] = e2
+        out["SEM_L_" + target] = np.sqrt((sum2[target] / n - (sum1[target] / n) ** 2) / n)
+        out["e2_" + target] = e2[target]
     return out

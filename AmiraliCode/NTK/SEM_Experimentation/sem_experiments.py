@@ -103,9 +103,10 @@ def many_training_sets(size=100):
         Xs, ys = cp.asarray(X[b : b + size]), y[b : b + size]
         L_panels, _ = cholesky_train_gpu(Xs)
         z = train_labels_gpu(L_panels, ys)
+        # e^2 of every test event at P' = size (the whole set), for both targets; then their mean: the set's loss
+        err2 = test_errors_gpu(L_panels, Xs, X_test, np.array([size]), tuple(L), z, y_test)
         for target in L:
-            # e^2 of every test event at P' = size (the whole set), then their mean: the set's loss
-            L[target].append(test_errors_gpu(L_panels, Xs, X_test, np.array([size]), target, z, y_test)[0].mean())
+            L[target].append(err2[target][0].mean())
     return {"L_" + t: np.array(v) for t, v in L.items()}
 
 
