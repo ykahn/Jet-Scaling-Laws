@@ -2,11 +2,11 @@
 #SBATCH --account=def-yfkahn
 #SBATCH --job-name=krrL4cpu_efpV3D20_Zqq_mZ_krr_M3
 #SBATCH --array=0
-#SBATCH --time=5:00:00
+#SBATCH --time=3:00:00
 #SBATCH --cpus-per-task=32
 #SBATCH --mem=160G
 #SBATCH --output=../data/logs/%x-%A_%a.out
-# KRR run r on the CPU, r = the array index (about 3 h). --array=0 does run 0 only, to check the GPU's run 0
+# KRR run r on the CPU, r = the array index (about 1.5 h). --array=0 does run 0 only, to check the GPU's run 0
 # against it; sbatch --array=0-9 KRR_cpu.sbatch does all 10. Output: KRR.py's save_krr.
 set -euo pipefail
 source ../rorqual_env.sh
