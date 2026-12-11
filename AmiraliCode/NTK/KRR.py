@@ -204,7 +204,7 @@ def test_errors(L, X_train, X_test, P_array, target, z=None, y_test=None, depth=
     return err2
 
 
-def krr_cpu(X_train, y_train, X_test, y_test, depth=4, threads=1, chunk=5000):
+def krr_cpu(X_train, y_train, X_test, y_test, depth=4, threads=1, chunk=5000, skip_e2=True):
     """One KRR run on the CPU, for both targets, "thrust" (the fit to the labels) and "K-random" (random targets, no
     labels): a dict of arrays.
 
@@ -218,6 +218,9 @@ def krr_cpu(X_train, y_train, X_test, y_test, depth=4, threads=1, chunk=5000):
     depth: the number of hidden layers of the ReLU network whose NTK this is.
     threads: the number of CPU threads (of cholesky_train and test_errors).
     chunk: the number of test events whose errors are computed at once (one test_errors call per chunk and target).
+    skip_e2: True: leave out each test event's e^2 ("e2_thrust", "e2_K-random" below); False: keep it.
+        Elaboration: they are needed only to resample the test events (the SEM experiments); at n = 2e5 they take
+        150 MB.
 
     Output: a dict of numpy arrays, one per key below; the shapes given are those at P = 1e5 training and n = 2e5 test
     events.
@@ -233,7 +236,8 @@ def krr_cpu(X_train, y_train, X_test, y_test, depth=4, threads=1, chunk=5000):
     "SEM_L_thrust": shape (241,), its SEM over the test events.
         Elaboration: SEM = sigma / sqrt(n), the standard error of the mean, with sigma^2 = <(e^2)^2> - <e^2>^2 over
         the n test events.
-    "e2_thrust": shape (48, 200000), each test event's e^2_thrust,i at each P' in P_array_coarse.
+    "e2_thrust": shape (48, 200000), each test event's e^2_thrust,i at each P' in P_array_coarse; only if skip_e2 is
+        False.
     "L_K-random", "SEM_L_K-random", "e2_K-random": the same three, for e^2_K-random,i.
 
     Method: factor K_P once (cholesky_train) and solve for z (train_labels); then, for each target, run test_errors on
@@ -249,16 +253,18 @@ def krr_cpu(X_train, y_train, X_test, y_test, depth=4, threads=1, chunk=5000):
     out = dict(P_array=P_array, P_array_coarse=P_array_coarse, rho=rho)
     for target in ("thrust", "K-random"):
         sum1, sum2 = np.zeros(len(P_array)), np.zeros(len(P_array))  # sums over test events of e^2 and (e^2)^2
-        e2 = np.empty((len(P_array_coarse), n))
+        e2 = None if skip_e2 else np.empty((len(P_array_coarse), n))  # each test event's e^2 at P_array_coarse
         for i in range(0, n, chunk):
             c = slice(i, i + chunk)
             err2 = test_errors(L, X_train, X_test[c], P_array, target, z, y_test[c], depth, threads)
             sum1 += err2.sum(axis=1)
             sum2 += (err2**2).sum(axis=1)
-            e2[:, c] = err2[rows]
+            if not skip_e2:
+                e2[:, c] = err2[rows]
         out["L_" + target] = sum1 / n
         out["SEM_L_" + target] = np.sqrt((sum2 / n - (sum1 / n) ** 2) / n)
-        out["e2_" + target] = e2
+        if not skip_e2:
+            out["e2_" + target] = e2
     return out
 
 
@@ -285,8 +291,9 @@ def save_krr(feature_path, std_feature_path, target_path, std_target_path, r, de
 
     Output: nothing returned; the file data/krr/<feature type>/<set>/<target>/L<depth>_P<P_MAX>_r<r>_<cpu or gpu>.npz
     holds the dict of krr_cpu (or krr_gpu).
-        Elaboration: one array per key (keys listed in krr_cpu's docstring); read it with np.load. The K-random
-        results do not use the labels, but are saved in the same file. A file that exists is skipped.
+        Elaboration: one array per key (keys listed in krr_cpu's docstring; no e2_<target>, by skip_e2's default);
+        read it with np.load. The K-random results do not use the labels, but are saved in the same file. A file
+        that exists is skipped.
     """
     feature_path, target_path = Path(feature_path), Path(target_path)
     std_feature_path, std_target_path = Path(std_feature_path), Path(std_target_path)

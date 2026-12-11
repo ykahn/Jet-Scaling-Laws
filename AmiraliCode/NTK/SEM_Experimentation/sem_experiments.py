@@ -85,7 +85,7 @@ def many_test_events(n_runs=5):
     tests = [run_events(r)[2:] for r in range(n_runs)]
     X_test = np.concatenate([t[0] for t in tests])
     y_test = np.concatenate([t[1] for t in tests])
-    res = krr_gpu(X_train, y_train, X_test, y_test)
+    res = krr_gpu(X_train, y_train, X_test, y_test, skip_e2=False)  # each test event's e^2 is this experiment's output
     return {"P": res["P_array_coarse"], "e2_thrust": res["e2_thrust"], "e2_K-random": res["e2_K-random"]}
 
 

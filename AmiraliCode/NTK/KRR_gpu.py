@@ -235,7 +235,7 @@ def test_errors_gpu(L_panels, X_train, X_test, P_array, targets, z=None, y_test=
     return {target: out[target] for target in targets}  # in the order of targets
 
 
-def krr_gpu(X_train, y_train, X_test, y_test, depth=4, panel_width=2048, chunk=10_000):
+def krr_gpu(X_train, y_train, X_test, y_test, depth=4, panel_width=2048, chunk=10_000, skip_e2=True):
     """krr_cpu (KRR.py) on the GPU: one KRR run (kernel regression with the NTK, no ridge), for both targets.
     Elaboration: the targets are "thrust" (the fit to the thrust labels) and "K-random" (random targets, no labels;
     see test_errors_gpu).
@@ -253,6 +253,9 @@ def krr_gpu(X_train, y_train, X_test, y_test, depth=4, panel_width=2048, chunk=1
     panel_width: the number of columns per panel in which the Cholesky factor L of K_P (K_P = L L^T) is stored.
         Elaboration: as in kernel_panels_gpu; it changes the memory and the speed, not the result.
     chunk: the number of test events whose errors are computed at once.
+    skip_e2: True: leave out each test event's e^2 ("e2_<target>" below); False: keep it.
+        Elaboration: they are needed only to resample the test events (the SEM experiments); keeping them takes
+        2 x len(P_array_coarse) x n float64s (150 MB at n = 2e5) and about 0.1-0.2 s per 1e6 test events.
 
     Output: a dict of numpy arrays with the same keys and shapes as krr_cpu's (listed in its docstring).
         Elaboration: the values agree with krr_cpu's up to rounding (the GPU adds in another order).
@@ -263,7 +266,7 @@ def krr_gpu(X_train, y_train, X_test, y_test, depth=4, panel_width=2048, chunk=1
         Elaboration: e^2 is test_errors_gpu's squared error; L here is the loss, not the factor L.
     "SEM_L_<target>": its SEM, the standard error of the mean over the n test events.
         Elaboration: SEM = sigma / sqrt(n), with sigma^2 = <(e^2)^2> - <e^2>^2 over the n test events.
-    "e2_<target>": each test event's e^2 at the P' in P_array_coarse.
+    "e2_<target>": each test event's e^2 at the P' in P_array_coarse; only if skip_e2 is False.
 
     Method: krr_cpu's, with cholesky_train_gpu, train_labels_gpu and test_errors_gpu in place of the CPU functions.
     Elaboration: one test_errors_gpu call per chunk of test events gives both targets' errors. Its errors stay on the
@@ -290,10 +293,10 @@ def krr_gpu(X_train, y_train, X_test, y_test, depth=4, panel_width=2048, chunk=1
     out = dict(P_array=P_array, P_array_coarse=P_array_coarse, rho=rho)
     targets = ("thrust", "K-random")
     # for each target: the sums over test events of e^2 and of (e^2)^2 (on the GPU), and each test event's e^2 at
-    # P_array_coarse (on the CPU)
+    # P_array_coarse (on the CPU; unless skip_e2)
     sum1 = {target: cp.zeros(len(P_array)) for target in targets}
     sum2 = {target: cp.zeros(len(P_array)) for target in targets}
-    e2 = {target: np.empty((len(P_array_coarse), n)) for target in targets}
+    e2 = {} if skip_e2 else {target: np.empty((len(P_array_coarse), n)) for target in targets}
     for i in range(0, n, chunk):
         c = slice(i, i + chunk)  # this chunk: the test events i, ..., i + chunk - 1 (fewer in the last chunk)
         # err2: a dict of cupy arrays, one per target; err2[target][j, m] = e^2 of the chunk's m-th test event at
@@ -302,12 +305,13 @@ def krr_gpu(X_train, y_train, X_test, y_test, depth=4, panel_width=2048, chunk=1
         for target in targets:
             sum1[target] += err2[target].sum(axis=1)
             sum2[target] += (err2[target] ** 2).sum(axis=1)
-            # each test event's e^2 is kept at the coarse checkpoints only, on the CPU
-            e2[target][:, c] = cp.asnumpy(err2[target][rows])
+            if not skip_e2:  # each test event's e^2 is kept at the coarse checkpoints only, on the CPU
+                e2[target][:, c] = cp.asnumpy(err2[target][rows])
     for target in targets:
         sum1[target], sum2[target] = cp.asnumpy(sum1[target]), cp.asnumpy(sum2[target])  # copied to the CPU
         out["L_" + target] = sum1[target] / n
         # SEM = sigma / sqrt(n), sigma^2 = <(e^2)^2> - <e^2>^2 over the n test events
         out["SEM_L_" + target] = np.sqrt((sum2[target] / n - (sum1[target] / n) ** 2) / n)
-        out["e2_" + target] = e2[target]
+        if not skip_e2:
+            out["e2_" + target] = e2[target]
     return out
