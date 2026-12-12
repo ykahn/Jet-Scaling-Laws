@@ -1,3 +1,10 @@
+"""LEGACY: the NTK, its spectrum and the tails on the CPU, on the old event layout (data/features/<set>.npy). Nothing live
+imports this file; the live code is ntk_gpu.py, spectrum.py and pipeline.py (Amir, 2026-12-11: "lets name the ntk cpu
+file LEGACY_ntk_cpu and we stop using it"). Kept as the record of the CPU-versus-GPU checks of 2026-12-09 and -10: ntk_gpu
+reproduces ntk bit for bit, and the GPU spectra agree with these to rounding. The file is the old NTK/NTK_spectrum.py
+unchanged.
+"""
+
 import ctypes
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
