@@ -10,19 +10,18 @@ it came from and its state.
    2001-2660); regenerate under the new layout at the final check (his option A), or rename: decide then.
 3. **`CHUNK_BYTES` in the feature code** (256 MiB): a chosen budget, not measured; test a larger chunk at the final
    check if wanted (matters only at M >= 5).
-4. **A README with the call tree** at the very end (Amir, 2026-12-11, on the call tree of run_all: "ok this is just
-   amazing :)! lets put it in a readme at the very end."): the tree as sent (roadmap "The call tree"), updated to the
-   final file names, in `AmiraliCode/README.md`.
-
-5. **A better numerical uncertainty for rho** (Amir, 2026-12-10, in the rho comment: "We might add a better numerical
+4. **A better numerical uncertainty for rho** (Amir, 2026-12-10, in the rho comment: "We might add a better numerical
    uncertainty term later"): the floor P EPS in cholesky_train_gpu is preliminary; the measured noise of the smallest
    rho was about 60 times it (the KRR speed study's column-permutation yardstick).
-6. **If `info > 0` ever fires** in cholesky_train_gpu (Amir, 2026-12-09): "we will together implement the code that
+5. **If `info > 0` ever fires** in cholesky_train_gpu (Amir, 2026-12-09): "we will together implement the code that
    'remove that data point. If happens again in same spectrum do it again' and see what happens in live time."
-7. **Noise thresholds in units of EPS** (Amir, 2026-12-09, "as one of our final clean up tasks"): check that every
+6. **Noise thresholds in units of EPS** (Amir, 2026-12-09, "as one of our final clean up tasks"): check that every
    threshold is written with EPS: standardizer's 1e-12, window's 1e-9 in the post-processing, the rho floor (done).
 
 ## Done
+
+- The README with the call tree (asked 2026-12-11): `README.md`, with the files, the data layout and the symbols
+  (commit 87578cd, Full Reorganization).
 
 - `make_events`' last batch overshooting by up to one batch of seeds: harmless, the layout uses only the rows it
   needs and the extra seed files sit unused (Amir, 2026-12-11: "we can let it create extra events").

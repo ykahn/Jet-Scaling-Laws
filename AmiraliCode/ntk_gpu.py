@@ -11,7 +11,7 @@ where, with cos theta = Sigma(x, x') / sqrt(Sigma(x, x) Sigma(x', x')), the two 
 (u, u') a centred Gaussian pair with covariance Sigma; step = relu' (1 if u > 0, else 0). An event with itself has
 theta = 0, set exactly (the diagonal fix): computed, cos theta would be 1 - delta with delta ~ 1e-16 and
 arccos(1 - delta) ~ sqrt(2 delta) ~ 1e-8. So Sigma(x, x) = SW2 Sigma(x, x) / 2 + SB2 and K(x, x) = K SW2 / 2 + Sigma
-on the diagonal (ntk_diag). LEGACY_ntk_cpu.py holds the same recursion in numpy (ntk, arccos_relu).
+on the diagonal (ntk_diag). ETC/LEGACY_ntk_cpu.py holds the same recursion in numpy (ntk, arccos_relu).
 """
 
 import cupy as cp
@@ -22,7 +22,7 @@ SW2, SB2 = 2.0, 0.1  # the variances of the network's weights and biases
 # One layer of the recursion for every pair of events at once, as a GPU kernel (a function compiled for the GPU and
 # run by many threads in parallel; not the NTK kernel). Each thread takes one pair: row i // n2, column i % n2 of the
 # block (n2 columns). Inputs s11, s22 = Sigma(x, x), Sigma(x', x'); s12, k = Sigma(x, x'), K(x, x'), overwritten with
-# the next layer's. The operations and their order are those of LEGACY_ntk_cpu.py's arccos_relu, so the result is
+# the next layer's. The operations and their order are those of ETC/LEGACY_ntk_cpu.py's arccos_relu, so the result is
 # the same to the last bit: each +, -, *, / is its own CUDA function (__dadd_rn(a, b) = a + b, etc.), so that the
 # compiler cannot fuse a product and a sum into one rounding, and cos^2 is pow(c, 2.0), as cupy computes cos**2.
 _NTK_LAYER = cp.ElementwiseKernel(

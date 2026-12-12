@@ -53,9 +53,10 @@ load_tails, load_krr_draws, KRR_final_loss_fn (L(P') and its SEM over the draws)
 | `gen_Zqq.py` | Pythia: `settings`, `generate` (final state and the snapshots after each emission), `save` |
 | `EFP_Vvertex_features_generation.py` | the EFPs of multigraphs with at most V vertices and D edges; V = 3 is passed to `EFP_3vertex_features_generation.py` |
 | `targets.py` | the labelled targets: `thrust`, `TARGETS` |
-| `LEGACY_ntk_cpu.py`, `LEGACY_krr_cpu.py` | the CPU NTK, spectrum and KRR on the old event layout; nothing live imports them (`ntk_gpu` = `ntk` bit for bit; the GPU KRR = the CPU KRR to rounding) |
+| `ETC/LEGACY_ntk_cpu.py`, `ETC/LEGACY_krr_cpu.py` | the CPU NTK, spectrum and KRR on the old event layout; nothing live imports them (`ntk_gpu` = `ntk` bit for bit; the GPU KRR = the CPU KRR to rounding) |
 | `jobs/` | the sbatch files (`events`, `features`, `spectra`, `krr`, `spectrum_full`), the key they pass (`key.sh`), the environments |
-| `SEM_Experimentation/`, `Richardson_Exploration/`, `WhitenedRidge/` | experiments, as they were run (on the old layout) |
+| `ETC/` | the LEGACY files and the experiments as they were run (SEM_Experimentation, Richardson_Exploration, the whitened-ridge notebooks) |
+| `notebooks/`, `plots/` | the plotting notebooks; the plots of the results |
 
 A job: `python pipeline.py --steps spectra tails --process Zqq --ecm 91.188 --alpha-s 0.1365 --alpha-s-running --M 3
 --features efpV3D20 --target thrust --depth 4`. CPU jobs import neither cupy nor Pythia; the GPU modules are imported
