@@ -26,6 +26,5 @@ it came from and its state.
 - `make_events`' last batch overshooting by up to one batch of seeds: harmless, the layout uses only the rows it
   needs and the extra seed files sit unused (Amir, 2026-12-11: "we can let it create extra events").
 
-- `EFP_Vvertex_features_generation.py` (asked 2026-12-11 at make_features; written by an agent in
-  `efp/work/amiralicode-reorg-2026-12-11/drafts/FeatureGeneration/`, 42 tests; Amir, 2026-12-11: "this looks great. i
+- `EFP_Vvertex_features_generation.py` (asked 2026-12-11 at make_features; written by an agent, 42 tests; Amir, 2026-12-11: "this looks great. i
   confirm it"). Goes into FeatureGeneration/ with the file split (step 3).

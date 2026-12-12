@@ -1,5 +1,4 @@
-# To verify. Checked against the EnergyFlow package and matches (2026-12-11: values to 1e-12 relative at (3,20), (4,8); details in
-# efp/work/amiralicode-reorg-2026-12-11/efp-vs-energyflow/notes.md).
+# To verify. Checked against the EnergyFlow package and matches.
 """Energy Flow Polynomials (EFPs) of every connected multigraph with at most V vertices and at most
 D edges, for events with a fixed number of particles M; on request, without the graphs that vanish at that M.
 
