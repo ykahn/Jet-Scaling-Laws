@@ -1,8 +1,10 @@
 """The key of an event type, where its files live, how its events are laid out in one table of rows, and how rows are read.
 
 A key is a dict of the physics choices that define an event type:
-    dict(process="Zqq", ecm=91.188, alpha_s=0.1365, alpha_s_running=True, M=3, features="efpV3D20", target="thrust", depth=4)
-process, ecm, alpha_s and alpha_s_running set the Pythia events; M is the multiplicity of the parton snapshot taken
+    dict(process="Zqq", ecm=91.188, alpha_s=0.1365, alpha_s_running=True, massless=False, M=3, features="efpV3D20",
+         target="thrust", depth=4)
+process, ecm, alpha_s and alpha_s_running set the Pythia events, and massless whether the quarks are massless (Pythia's
+masses otherwise: u, d 0.33, s 0.5, c 1.5, b 4.8 GeV); M is the multiplicity of the parton snapshot taken
 from each event; features names the EFP set (efpV<V>D<D>: multigraphs of at most V vertices and D edges); target is
 the labelled target (thrust; the K-random target, defined by the kernel alone, needs no choice: KRR_TARGETS); depth
 is the number of hidden layers of the ReLU network whose NTK is used. The sizes of the study are the globals below, the same for every key.
@@ -34,12 +36,13 @@ KRR_TARGETS = ("thrust", "K-random")  # what each draw computes: "thrust" stands
 EVENTS_PER_SEED = 100_000  # Pythia events per seed file
 STEPS = ("events", "features", "targets", "spectra", "tails", "krr")  # run_all's default steps (pipeline.py)
 
-KEY_FIELDS = ("process", "ecm", "alpha_s", "alpha_s_running", "M", "features", "target", "depth")
+KEY_FIELDS = ("process", "ecm", "alpha_s", "alpha_s_running", "massless", "M", "features", "target", "depth")
 
 
 def event_name(key):
-    """The name of the key's events, e.g. Zqq_E91.188_as0.1365running: the key fields the events depend on."""
-    return f"{key['process']}_E{key['ecm']}_as{key['alpha_s']}" + ("running" if key["alpha_s_running"] else "fixed")
+    """The name of the key's events, e.g. Zqq_E91.188_as0.1365running_massive: the key fields the events depend on."""
+    return (f"{key['process']}_E{key['ecm']}_as{key['alpha_s']}" + ("running" if key["alpha_s_running"] else "fixed")
+            + ("_massless" if key["massless"] else "_massive"))
 
 
 def paths(key):
@@ -173,13 +176,17 @@ def standardized_rows(key, rows, mean, sd, y_mean):
 
 
 def key_from_args(parser):
-    """Adds the key's fields to an argparse parser as required flags (--process, --ecm, ..., --alpha-s-running/--alpha-s-fixed)."""
+    """Adds the key's fields to an argparse parser as required flags (--process, --ecm, --alpha-s, --alpha-s-running or
+    --alpha-s-fixed, --massless or --massive, --M, --features, --target, --depth)."""
     parser.add_argument("--process", required=True)
     parser.add_argument("--ecm", type=float, required=True)
     parser.add_argument("--alpha-s", type=float, required=True)
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--alpha-s-running", dest="alpha_s_running", action="store_true")
     group.add_argument("--alpha-s-fixed", dest="alpha_s_running", action="store_false")
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--massless", dest="massless", action="store_true")
+    group.add_argument("--massive", dest="massless", action="store_false")
     parser.add_argument("--M", type=int, required=True)
     parser.add_argument("--features", required=True)
     parser.add_argument("--target", required=True)

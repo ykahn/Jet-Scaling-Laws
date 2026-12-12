@@ -5,7 +5,7 @@ can be run again, or alone (steps=("tails",)). The GPU modules (spectrum.py, krr
 inside the steps that need them, so that a CPU job imports neither cupy nor pythia8mc.
 
 Command line (jobs/*.sbatch): python pipeline.py --steps spectra tails --process Zqq --ecm 91.188 --alpha-s 0.1365
---alpha-s-running --M 3 --features efpV3D20 --target thrust --depth 4 [--workers 64] [--part i n]
+--alpha-s-running --massive --M 3 --features efpV3D20 --target thrust --depth 4 [--workers 64] [--part i n]
 """
 
 import re
@@ -58,7 +58,7 @@ def make_events(key, n_rows, workers=1):
     """Seed files 1, 2, ... of the key's events until they hold n_rows events of M particles: their paths, in order.
 
     Inputs:
-    key: the event type; process, ecm, alpha_s and alpha_s_running set the Pythia run (gen_Zqq.py).
+    key: the event type; process, ecm, alpha_s, alpha_s_running and massless set the Pythia run (gen_Zqq.py).
     n_rows: the rows the row table needs (layout()["end"]).
     workers: seed files generated at once, one process each; the last batch may overshoot.
     """
@@ -83,7 +83,8 @@ def generate_seed(key, seed):
 
     path = paths(key)["events"] / f"seed{seed}.npz"
     if not path.exists():
-        settings = dict(ecm=key["ecm"], alpha_s=key["alpha_s"], alpha_s_order=int(key["alpha_s_running"]))
+        settings = dict(ecm=key["ecm"], alpha_s=key["alpha_s"], alpha_s_order=int(key["alpha_s_running"]),
+                        massless=key["massless"])
         finals, snaps, version = gen_Zqq.generate(EVENTS_PER_SEED, seed, **settings)
         gen_Zqq.save(path, finals, snaps, version, seed, **settings)
         print(path)
@@ -110,14 +111,16 @@ def make_features(key, workers=1, part=(0, 1)):
 
 
 def features_of_seed(key, event_file):
-    """The features of one seed file's M-particle snapshot (EFP_Vvertex_features_generation.efps_chunked), saved."""
+    """The features of one seed file's M-particle snapshot (EFP_Vvertex_features_generation.efps_chunked), saved. With
+    massless quarks the EFPs of graphs that cannot be M-coloured vanish identically and are dropped (drop_noncolourable);
+    with masses they are kept (Amir, 2026-12-11)."""
     from EFP_Vvertex_features_generation import efps_chunked
 
     out = paths(key)["features"] / f"{event_file.stem}.npy"
     if not out.exists():
         out.parent.mkdir(parents=True, exist_ok=True)
         V, D = feature_set(key["features"])
-        np.save(out, efps_chunked(np.load(event_file)[f"snap{key['M'] - 2}_p"], V, D))
+        np.save(out, efps_chunked(np.load(event_file)[f"snap{key['M'] - 2}_p"], V, D, drop_noncolourable=key["massless"]))
         print(out)
 
 

@@ -4,8 +4,11 @@ import numpy as np
 import pythia8mc
 
 
-def settings(seed, ecm=91.188, alpha_s=0.1365, alpha_s_order=1, pT_min=0.5):
-    return [
+def settings(seed, ecm=91.188, alpha_s=0.1365, alpha_s_order=1, pT_min=0.5, massless=False):
+    """Pythia's settings for e+ e- -> gamma*/Z -> q qbar (q = d, u, s, c, b) with a final-state parton shower only; massless
+    sets the five quark masses to 0 (otherwise Pythia's: u, d 0.33, s 0.5, c 1.5, b 4.8 GeV)."""
+    massless_quarks = [f"{q}:m0 = 0" for q in (1, 2, 3, 4, 5)] if massless else []
+    return massless_quarks + [
         "Beams:idA = 11",
         "Beams:idB = -11",
         f"Beams:eCM = {ecm}",

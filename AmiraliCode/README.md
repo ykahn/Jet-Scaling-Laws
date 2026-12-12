@@ -51,21 +51,23 @@ load_tails, load_krr_draws, KRR_final_loss_fn (L(P') and its SEM over the draws)
 | `pipeline.py` | `run_all`, the `make_*` and `save_*` steps, the command line |
 | `post_processing.py` | reading the saved files; the means, SEMs, Richardson extrapolations, local exponents, the pooled KRR loss |
 | `gen_Zqq.py` | Pythia: `settings`, `generate` (final state and the snapshots after each emission), `save` |
-| `EFP_Vvertex_features_generation.py` | the EFPs of multigraphs with at most V vertices and D edges; V = 3 is passed to `EFP_3vertex_features_generation.py` |
+| `EFP_Vvertex_features_generation.py` | the EFPs of multigraphs with at most V vertices and D edges, optionally without the graphs that cannot be M-coloured; V = 3 is passed to `EFP_3vertex_features_generation.py` |
 | `targets.py` | the labelled targets: `thrust`, `TARGETS` |
 | `ETC/LEGACY_ntk_cpu.py`, `ETC/LEGACY_krr_cpu.py` | the CPU NTK, spectrum and KRR on the old event layout; nothing live imports them (`ntk_gpu` = `ntk` bit for bit; the GPU KRR = the CPU KRR to rounding) |
 | `jobs/` | the sbatch files (`events`, `features`, `spectra`, `krr`, `spectrum_full`), the key they pass (`key.sh`), the environments |
 | `ETC/` | the LEGACY files and the experiments as they were run (SEM_Experimentation, Richardson_Exploration, the whitened-ridge notebooks) |
 | `notebooks/`, `plots/` | the plotting notebooks; the plots of the results |
 
-A job: `python pipeline.py --steps spectra tails --process Zqq --ecm 91.188 --alpha-s 0.1365 --alpha-s-running --M 3
+A job: `python pipeline.py --steps spectra tails --process Zqq --ecm 91.188 --alpha-s 0.1365 --alpha-s-running --massive --M 3
 --features efpV3D20 --target thrust --depth 4`. CPU jobs import neither cupy nor Pythia; the GPU modules are imported
 inside the steps that need them.
 
 ## The data
 
 `data/<stage>/<event name>/M<M>/<features>/<target>/…`: each stage's folder is named by the key fields it depends on.
-The event name is `Zqq_E91.188_as0.1365running` (process, ecm, alpha_s and whether it runs).
+The event name is `Zqq_E91.188_as0.1365running_massive` (process, ecm, alpha_s and whether it runs, massless or
+massive quarks). With massless quarks the EFPs of graphs that cannot be coloured with M colours vanish and are dropped
+from the features; with Pythia's masses they are kept (`drop_noncolourable` in the EFP code).
 
 ```
 events/<ev>/seed<k>.npz                        the Pythia events, every snapshot
