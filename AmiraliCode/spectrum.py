@@ -10,11 +10,10 @@ mode k and tail T(k) = sum_{j >= k} p_j; for the K-random target p_k = lambda_k 
 its tail needs no eigenvectors.
 """
 
-import cupy as cp
 import numpy as np
 import scipy.linalg
 
-from ntk_gpu import kernel_panels_gpu, panels_matvec_gpu
+# cupy and ntk_gpu are imported inside the GPU functions, so that post_processing.py (CPU) can import this file
 
 TRUST = 1 / 30
 
@@ -39,6 +38,9 @@ def spectrum_gpu(F, m, depth=4):
     Method: top_eigs_gpu on the panels of K itself; K and K / n have the same eigenvectors, so the eigenvalues are
     divided by n at the end.
     """
+    import cupy as cp
+    from ntk_gpu import kernel_panels_gpu
+
     K_panels = kernel_panels_gpu(cp.asarray(F, dtype=np.float64), depth)
     lam, U = top_eigs_gpu(K_panels, m)
     return lam / len(F), U
@@ -54,6 +56,9 @@ def spectrum_full(F, depth=4):
     Method: K is built on the GPU in panels (kernel_panels_gpu), assembled in full in CPU memory (8 n^2 bytes: 80 GB
     at n = 1e5), and diagonalized by LAPACK's "evd" through scipy; the GPU holds no full diagonalization of this size.
     """
+    import cupy as cp
+    from ntk_gpu import kernel_panels_gpu
+
     K_panels = kernel_panels_gpu(cp.asarray(F, dtype=np.float64), depth)
     n = len(F)
     K = np.empty((n, n))
@@ -89,6 +94,9 @@ def top_eigs_gpu(K_panels, m, tol=1e-13, seed=0, max_columns=None, check_columns
     time, and K is diagonalized inside that span (H = Q^T K Q, the Rayleigh-Ritz method); repeated multiplication by K
     grows the large-eigenvalue directions fastest, so the top m eigenpairs converge once the basis is a few times m.
     """
+    import cupy as cp
+    from ntk_gpu import panels_matvec_gpu
+
     P = len(K_panels[0])  # panel 0 holds all the rows of K
     b = min(256, max(16, m // 10 // 16 * 16))  # the block size: about m / 10, a multiple of 16, from 16 to 256
     d_max = min(P, max_columns or max(6 * m, 30 * b))
