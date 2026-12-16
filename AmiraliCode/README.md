@@ -14,6 +14,7 @@ run_all(key)                                          pipeline.py
 │  └─ generate_seed → gen_Zqq.generate, save         Z → q q̄ with a parton shower; the partons after each emission
 ├─ make_features(key)                                 one feature file per seed file
 │  └─ features_of_seed → EFP_Vvertex_features_generation.efps_chunked → efps → graphs, measure   (V = 3: EFP_3vertex_...)
+│                       Q<nq>: qvectors.qvectors → q_vector_features.qvec_one
 ├─ make_targets(key)                                  one label file per seed file
 │  └─ target_of_seed → targets.TARGETS[target]        thrust
 ├─ save_spectra(key, N, s)                            the sample and its half, standardized (keys.standardized_rows)
@@ -56,6 +57,8 @@ KRR_final_loss_fn (L(P') and its SEM over the draws).
 | `gen_Zqq.py` | Pythia: `settings`, `generate` (final state and the snapshots after each emission, up to `SNAPSHOT_MAX` partons), `save` |
 | `gen_uniform.py` | uniform events: `generate` (RAMBO at a fixed M), `generate_shower` (M drawn from a Z shower's final multiplicities), `save`, `save_shower` |
 | `EFP_Vvertex_features_generation.py` | the EFPs of multigraphs with at most V vertices and D edges, optionally without the graphs that cannot be M-coloured; V = 3 is passed to `EFP_3vertex_features_generation.py` |
+| `qvectors.py` | the feature set `Q<nq>` (any nq): `qvectors`, the Q-vectors of a set of M-particle events, the columns that are 0 for every M-particle event dropped (`first_column`) |
+| `q_vector_features.py` | Steven's `qvec_one` (the Q-vector of one event: nq quantiles of the energy-weighted distribution of the angles between its particles) and `qvec` (several events), taken from `StevensCode/Make_Features.ipynb` |
 | `targets.py` | the labelled targets: `thrust`, `TARGETS` |
 | `ETC/LEGACY_ntk_cpu.py`, `ETC/LEGACY_krr_cpu.py` | the CPU NTK, spectrum and KRR on the old event layout; nothing live imports them (`ntk_gpu` = `ntk` bit for bit; the GPU KRR = the CPU KRR to rounding) |
 | `ETC/LEGACY_spectrum_krylov.py` | the block-Krylov top-N/30 spectrum, the CPU full spectrum and the tails from eigenvectors, with their pipeline steps, as they ran until 2026-12-12; a record, not imported by anything |

@@ -185,6 +185,12 @@ def feature_set(name):
     return int(m[1]), int(m[2])
 
 
+def qvec_set(name):
+    """nq of the feature set Q<nq>, the Q-vectors of nq quantiles (qvectors.py); None for any other feature set."""
+    m = re.fullmatch(r"Q(\d+)", name)
+    return int(m[1]) if m else None
+
+
 def make_features(key, workers=1, part=(0, 1)):
     """The features of each seed file's M-particle snapshot, seed<k>.npy in paths(key)["features"], one row per event.
 
@@ -208,17 +214,24 @@ def features_of_seed(key, event_file):
     """The features of one seed file's M-particle snapshot (EFP_Vvertex_features_generation.efps_chunked), saved. With
     massless quarks the EFPs of graphs that cannot be M-coloured vanish identically and are dropped (drop_noncolourable);
     with masses they are kept. For a shower key, the final states' features, computed by multiplicity (by_multiplicity)
-    with every graph kept."""
+    with every graph kept. For a Q-vector feature set (qvec_set), the Q-vectors of the snapshot (qvectors.qvectors), a
+    fixed M only."""
     from EFP_Vvertex_features_generation import efps_chunked
 
     out = paths(key)["features"] / f"{event_file.stem}.npy"
     if not out.exists():
         out.parent.mkdir(parents=True, exist_ok=True)
-        V, D = feature_set(key["features"])
         with np.load(event_file) as f:
-            if key["M"] == "shower":
+            if qvec_set(key["features"]) is not None:
+                from qvectors import qvectors
+
+                assert key["M"] != "shower", "Q-vectors are made for a fixed M only"
+                X = qvectors(f[f"snap{key['M'] - 2}_p"], qvec_set(key["features"]), key["M"])
+            elif key["M"] == "shower":
+                V, D = feature_set(key["features"])
                 X = by_multiplicity(f["final_p"], f["final_M"], lambda events: efps_chunked(events, V, D))
             else:
+                V, D = feature_set(key["features"])
                 X = efps_chunked(f[f"snap{key['M'] - 2}_p"], V, D, drop_noncolourable=key["massless"])
         save_atomic(np.save, out, X)
         print(out)

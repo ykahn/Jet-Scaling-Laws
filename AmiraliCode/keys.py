@@ -6,7 +6,8 @@ A key is a dict of the physics choices that define an event type:
 process, ecm, alpha_s and alpha_s_running set the Pythia events, and massless whether the quarks are massless (Pythia's
 masses otherwise: u, d 0.33, s 0.5, c 1.5, b 4.8 GeV); M is the multiplicity of the parton snapshot taken
 from each event, or "shower" for the final state of the shower, each event with its own number of partons; features
-names the EFP set (efpV<V>D<D>: multigraphs of at most V vertices and D edges); target is the labelled target (thrust,
+names the feature set (efpV<V>D<D>: the EFPs of multigraphs of at most V vertices and D edges; Q<nq>: the Q-vectors of
+nq quantiles, qvectors.py); target is the labelled target (thrust,
 or "none" for no labelled target, as for a shower key, where thrust's exact algorithm is out of reach; the K-random
 target, defined by the kernel alone, needs no choice: KRR_TARGETS); depth
 is the number of hidden layers of the ReLU network whose NTK is used; normalize says whether each standardized
@@ -86,7 +87,7 @@ def paths(key):
 
     Output:
     events: seed<k>.npz, the Pythia events.
-    features: seed<k>.npy, the EFPs of the M-particle snapshot of seed file k, one row per event.
+    features: seed<k>.npy, the features (EFPs or Q-vectors) of the M-particle snapshot of seed file k, one row per event.
     targets: seed<k>.npy, the labelled target of the same rows.
     spectra (ends in <kernel_name>): L<depth>_N<n>_s<s>.npy, all n eigenvalues of K / n of the matrix of n events
         (sample s, n = N, or its half, n = N/2), largest first.
@@ -206,8 +207,9 @@ def read_rows(folder, rows):
 
 
 def standardizer(X_std):
-    """Each column's mean and standard deviation over the rows of X_std: two arrays (n0,). Stops on a constant column."""
-    mean, sd = X_std.mean(axis=0), X_std.std(axis=0)
+    """Each column's mean and standard deviation over the rows of X_std: two arrays (n0,), computed in float64 whatever
+    the rows' type (Q-vector files are float32). Stops on a constant column."""
+    mean, sd = X_std.mean(axis=0, dtype=np.float64), X_std.std(axis=0, dtype=np.float64)
     assert (sd > 1e-12 * np.abs(mean)).all(), "constant column"
     return mean, sd
 
