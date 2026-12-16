@@ -83,7 +83,7 @@ PLOT_TYPES = {  # save_all's figure names -> the folder of that plot type in plo
     "exponents/local_exponents": "local-exponents-of-the-three-laws", "exponents/summary_table": "exponents-summary-table",
     "misc/uncertainties": "local-exponent-uncertainties"}  # r/<target>/{departure, r_plot, r_local}: r-departure-4-panels-<target>, r-plot-<target>, r-local-exponent-<target>
 P_FIT = (50, 1000)  # the fit window of gamma: checkpoints P_min <= P' <= P_max
-PROCESS = {"Zqq": r"$Z \to q\bar q$", "uniform": "uniform"}  # the process field of a key, in words
+PROCESS = {"Zqq": r"$Z \to q\bar q$", "Zuu": r"$Z \to u\bar u$", "uniform": "uniform"}  # the process field of a key, in words
 COLOURS = {"N": style.BLUE, "richardson": style.ORANGE, "richardson_small": style.GREEN}  # the estimates at N, and at N_SMALL
 DEVIATION = "#444444"  # the departure figure's deviation curves
 TARGET_COLOURS = {"thrust": style.BLUE, "K-random": style.GREEN}  # the KRR curves and the exponents plot

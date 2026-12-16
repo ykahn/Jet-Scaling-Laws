@@ -1,12 +1,13 @@
 import numpy as np
 import pythia8mc
 
+QUARKS = {"Zqq": (1, 2, 3, 4, 5), "Zuu": (2,)}  # the quarks the Z decays to, by the key's process: d, u, s, c, b; u only
 SNAPSHOT_MAX = 12  # a seed file keeps the snapshots with at most this many partons (and always the final state)
 
 
-def settings(seed, ecm=91.188, alpha_s=0.1365, alpha_s_order=1, pT_min=0.5, massless=False):
-    """Pythia's settings for e+ e- -> gamma*/Z -> q qbar (q = d, u, s, c, b) with a final-state parton shower only; massless
-    sets the five quark masses to 0 (otherwise Pythia's: u, d 0.33, s 0.5, c 1.5, b 4.8 GeV)."""
+def settings(seed, ecm=91.188, alpha_s=0.1365, alpha_s_order=1, pT_min=0.5, massless=False, quarks=QUARKS["Zqq"]):
+    """Pythia's settings for e+ e- -> gamma*/Z -> q qbar (q among `quarks`, PDG ids: QUARKS) with a final-state parton
+    shower only; massless sets the five quark masses to 0 (otherwise Pythia's: u, d 0.33, s 0.5, c 1.5, b 4.8 GeV)."""
     massless_quarks = [f"{q}:m0 = 0" for q in (1, 2, 3, 4, 5)] if massless else []
     return massless_quarks + [
         "Beams:idA = 11",
@@ -15,7 +16,7 @@ def settings(seed, ecm=91.188, alpha_s=0.1365, alpha_s_order=1, pT_min=0.5, mass
         "PDF:lepton = off",
         "WeakSingleBoson:ffbar2gmZ = on",
         "23:onMode = off",
-        "23:onIfAny = 1 2 3 4 5",
+        "23:onIfAny = " + " ".join(map(str, quarks)),
         "PartonLevel:ISR = off",
         "PartonLevel:MPI = off",
         "PartonLevel:FSR = on",

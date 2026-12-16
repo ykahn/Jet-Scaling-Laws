@@ -152,7 +152,7 @@ def multiplicity_histogram(key):
 
 
 def generate_seed(key, seed, hist=None):
-    """One seed file of EVENTS_PER_SEED events of the key's process (Pythia's Z -> q qbar, or uniform events at the key's
+    """One seed file of EVENTS_PER_SEED events of the key's process (Pythia's Z -> q qbar or Z -> u ubar, or uniform events at the key's
     M, or the uniform shower with the multiplicities drawn from hist), seed<seed>.npz: its path (skipped if it exists)."""
     path = paths(key)["events"] / f"seed{seed}.npz"
     if path.exists():
@@ -171,7 +171,7 @@ def generate_seed(key, seed, hist=None):
         import gen_Zqq  # imported here: it needs pythia8mc, which only the CPU environment has
 
         settings = dict(ecm=key["ecm"], alpha_s=key["alpha_s"], alpha_s_order=int(key["alpha_s_running"]),
-                        massless=key["massless"])
+                        massless=key["massless"], quarks=gen_Zqq.QUARKS[key["process"]])
         finals, snaps, version = gen_Zqq.generate(EVENTS_PER_SEED, seed, **settings)
         save_atomic(gen_Zqq.save, path, finals, snaps, version, seed, **settings)
     print(path)

@@ -3,7 +3,8 @@
 A key is a dict of the physics choices that define an event type:
     dict(process="Zqq", ecm=91.188, alpha_s=0.1365, alpha_s_running=True, massless=True, M=3, features="efpV3D20",
          target="thrust", depth=4, normalize="none", sb2=0.1, gauss=None)
-process, ecm, alpha_s and alpha_s_running set the Pythia events, and massless whether the quarks are massless (Pythia's
+process ("Zqq": Z -> q qbar, q = d, u, s, c, b; "Zuu": Z -> u ubar only; "uniform": gen_uniform.py), ecm, alpha_s and
+alpha_s_running set the Pythia events, and massless whether the quarks are massless (Pythia's
 masses otherwise: u, d 0.33, s 0.5, c 1.5, b 4.8 GeV); M is the multiplicity of the parton snapshot taken
 from each event, or "shower" for the final state of the shower, each event with its own number of partons; features
 names the feature set (efpV<V>D<D>: the EFPs of multigraphs of at most V vertices and D edges; Q<nq>: the Q-vectors of
@@ -56,7 +57,7 @@ NORMALIZE = ("none", "1", "sqrt_n0")  # the values of a key's normalize field
 
 def event_name(key):
     """The name of the key's events, the key fields the events depend on: Zqq_E91.188_as0.1365running_massive for
-    Pythia's Z -> q qbar; uniform_E91.188_M3 for uniform events (gen_uniform.py), which exist at one M and depend on
+    Pythia's Z -> q qbar (Zuu_... for Z -> u ubar); uniform_E91.188_M3 for uniform events (gen_uniform.py), which exist at one M and depend on
     neither alpha_s nor the quark masses (those key fields are ignored); uniform_E91.188_as0.1365running_massless_shower
     for the uniform shower, whose multiplicities are those of the Z shower with the same ecm, alpha_s and masses
     (zqq_key); the events' name + _gauss<m> or _gaussfull for their m-Gaussian or full Gaussian."""
