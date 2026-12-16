@@ -53,15 +53,17 @@ def save(fig, name, by_type=None):
     return paths
 
 
-def save_in(fig, folder, name):
+def save_in(fig, folder, name, close=True):
     """Writes a figure as <folder>/<name>.pdf and <folder>/<name>.png side by side (a narrative's own folder, outside
-    pdf/ and png/), and closes it. Returns the paths written."""
+    pdf/ and png/), and closes it unless close is False (a figure that save then writes again). Returns the paths
+    written."""
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     paths = [folder / f"{name}.{kind}" for kind in ("pdf", "png")]
     for path in paths:
         fig.savefig(path)
-    plt.close(fig)
+    if close:
+        plt.close(fig)
     return paths
 
 

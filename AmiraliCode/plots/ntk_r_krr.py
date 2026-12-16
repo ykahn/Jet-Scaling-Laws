@@ -13,7 +13,7 @@ the local exponents).
     departure:    two rows, two columns: lambda_k (left) and its local exponent a(k) (right) over all the modes each
                   estimate has, for lambda_k(N), the Richardson estimate at N and the one at N_SMALL; under each, the
                   deviation of the N_SMALL Richardson estimate from the one at N, with its moving average and the
-                  +-SEM and +-2 SEM lines, k* dashed, and k* and (N / N_SMALL) k* dashed on the panel above;
+                  +-SEM_FACTOR SEM lines, k* dashed, and k* and (N / N_SMALL) k* dashed on the panel above;
     spectrum:     lambda_k of both estimates at N up to the trusted range, with (spectrum_fit) or without the fit
                   lambda_k = A k^(-alpha) on the default window (post_processing.fit_alpha);
     local alpha:  a(k) (post_processing.local_alpha) up to its trusted range;
@@ -22,7 +22,9 @@ the local exponents).
                   sqrt(T(k)) = B lambda_k^r (post_processing.fit_r);
     local r:      r(k) up to the local exponents' trusted range (post_processing.local_r);
     KRR:          the test loss L(P') against the training size P' for each target, with gamma of L = C P'^(-gamma)
-                  (post_processing.fit_gamma);
+                  (post_processing.fit_gamma), and, faint dash-dotted, Cengiz's Eq. (12) prediction of the loss
+                  ("Cengiz Eqn"; eq12.py, from the Richardson spectrum and tail extrapolated past their trusted
+                  ranges: plots.eq12_vs_krr.eq12_curve in its richardson_extrapolated_mode);
     local gamma:  gamma(P') under it, fitted on P'/sqrt(2) <= P'' <= sqrt(2) P' (post_processing.local_gamma);
     exponents:    the local exponents of the three laws on one axis, k and P' identified (k = P'): gamma(P') and
                   2 a(k) r(k) for each target, and for K-random also 2 a(k) r_a(k) = a(k) - 1 with
@@ -34,10 +36,21 @@ digit when it does not round to zero: 0.23 for 0.234 +- 0.004, 0.23(1) for 0.234
 0.234 +- 0.10 (exponent). The uncertainty is the larger of the two of post_processing (over the samples, and of the
 fit); the bands of the local exponents are the larger one too. The tables give the value and both.
 
+On the figures the local exponent a(k) is written alpha(k), the symbol of the fitted law.
+    overview:     three laws and their local exponents on one figure (plot_overview): on top the Richardson spectrum
+                  with its fit (alpha), sqrt(T(k)) against lambda_k per target with its fit (r), the KRR loss per
+                  target with its fit (gamma), each up to its own trusted range (the tail's from
+                  post_processing.tail_departure, as the spectrum's), the KRR panel with the Cengiz Eqn curve; below,
+                  on one wide axis, 2 alpha(k) r(k) against k (dashed), gamma(P) against P (solid) and the Cengiz
+                  Eqn's local exponent (faint dash-dotted), one colour per target. Its title is the setting's two
+                  lines (Amir, 2026-12-15).
+
 save_all(key) writes every figure (the tables among them) into plots/pdf/ and plots/png/, under
 NTK-r-KRR/<event name>/<M, features, kernel, target, depth>/{NTK, r/<target>, KRR, exponents, misc}/; a copy of each PNG goes to plots/by-plot-type/<plot type>/
 <event name>__<key folder>.png (PLOT_TYPES), so that one type of figure can be compared across keys; the notebook notebooks/NTK-r-KRR.ipynb shows the same figures for a list of keys with
-windows of its choice.
+windows of its choice. The named folder plots/NTK-r-KRR/ (NAMED; .pdf and .png side by side, files named as in
+by-plot-type) keeps copies of the departure figures, NTK-4-panel/ and r-4-panel/<target>/, and the overview figures,
+NTK-r-KRR-and-LocalSlopes/<thrust, K-random, thrust-and-K-random>/, one target or both.
 """
 
 import sys
@@ -54,11 +67,13 @@ from plots import style  # noqa: E402
 from post_processing import (MA_FACTOR, N_BIG, N_SMALL, SEM_FACTOR, KRR_final_loss_fn, alpha_departure,  # noqa: E402
                              alpha_with_uncertainties, fit_alpha, fit_gamma, fit_r, gamma_with_uncertainties, krr_table,
                              load_krr_draws, load_spectra, load_tails, local_alpha, local_alpha_samples, local_gamma,
-                             local_r, local_r_samples, moving_average, r_departure, r_with_uncertainties, richardson_samples,
-                             richardson_tails, sem_over_rows, spectrum_departure, tail_departure, trusted_at, trusted_range,
+                             local_r, local_r_samples, r_departure, r_with_uncertainties, richardson_samples,
+                             richardson_tails, sem_over_rows, spectrum_departure, tail_departure, trusted_at, trusted_range, trusted_tail, trusted_tail_at,
                              window_centres)
 
 PLOTS = Path("NTK-r-KRR")  # where save_all writes, inside plots/pdf, plots/png and plots/tables
+NAMED = style.PLOTS / "NTK-r-KRR"  # the named folder of the departure and overview figures (module docstring)
+OVERVIEW = "NTK-r-KRR-and-LocalSlopes"  # its subfolder of the overview figures
 N_DEFAULT = N_BIG  # the sample size the figures show (the largest, NTK_SIZES[0]); the departure figure also shows N_SMALL
 K_FIT = (50, 1000)  # the fit window of alpha and r: ranks k_min <= k <= k_max
 PLOT_TYPES = {  # save_all's figure names -> the folder of that plot type in plots/by-plot-type
@@ -151,27 +166,19 @@ def spectrum_estimates(key, N):
     return {"N": load_spectra(key, N), "richardson": richardson_samples(key, N)}
 
 
-def _deviation_panel(ax, dep, ylabel, extra=None, extra_label=None):
-    """A bottom panel of the departure figure: the deviation (thin), its moving average (thick), +-SEM dashed, the
-    departure's threshold +-SEM_FACTOR SEM dotted, and, if given, +-extra (an uncertainty on the deviation's grid,
-    smoothed the same) fainter dashed; k* dashed.
+def _deviation_panel(ax, dep, ylabel):
+    """A bottom panel of the departure figure: the deviation (thin), its moving average (thick), the departure's
+    threshold +-SEM_FACTOR SEM (red), and k* dashed.
 
     Inputs:
     dep: post_processing.deviation's dict (spectrum_departure or alpha_departure).
     ylabel: the panel's y label.
-    extra, extra_label: the extra uncertainty, (len(dep["k"]),), and its legend entry.
     """
     k = dep["k"]
     ax.plot(k, dep["dev"], color=DEVIATION, lw=0.5, alpha=0.45, label="deviation")
     ax.plot(k, dep["ma"], color=DEVIATION, lw=1.6, label=rf"moving average, $\pm{100 * (MA_FACTOR - 1):.0f}\%$ in $k$")
-    ax.plot(k, dep["sem_ma"], color=style.FIT, ls="--", lw=1, label=r"$\pm$SEM of the deviation, smoothed the same")
-    ax.plot(k, -dep["sem_ma"], color=style.FIT, ls="--", lw=1)
-    ax.plot(k, SEM_FACTOR * dep["sem_ma"], color=style.FIT, ls=":", lw=1, label=rf"$\pm{SEM_FACTOR}$ SEM: $k^*$ is where the moving average stays beyond it")
-    ax.plot(k, -SEM_FACTOR * dep["sem_ma"], color=style.FIT, ls=":", lw=1)
-    if extra is not None:
-        e = moving_average(k, extra)
-        ax.plot(k, e, color=style.FIT, ls="--", lw=1, alpha=0.4, label=extra_label)
-        ax.plot(k, -e, color=style.FIT, ls="--", lw=1, alpha=0.4)
+    ax.plot(k, SEM_FACTOR * dep["sem_ma"], color=style.FIT, lw=1, label=rf"$\pm{SEM_FACTOR}$ SEM")
+    ax.plot(k, -SEM_FACTOR * dep["sem_ma"], color=style.FIT, lw=1)
     ax.axhline(0, color="k", lw=0.5)
     ax.set_xscale("log")
     ax.set_xlabel("mode $k$")
@@ -183,20 +190,22 @@ def _deviation_panel(ax, dep, ylabel, extra=None, extra_label=None):
     if dep["k_star"] is not None:
         _vline(ax, dep["k_star"], rf"$k^* = {dep['k_star']:,.0f}$", bottom=not up)
     small, big = f"{N_SMALL // 1000}k", f"{N_BIG // 1000}k"
-    ax.legend(loc="lower left" if up else "upper left", title=f"{small} minus {big} Richardson, paired by sample", **style.LEGEND)
+    ax.legend(loc="lower left" if up else "upper left", **style.LEGEND,
+              title=f"{small} minus {big} Richardson; deviation per sample pair, averaged over {NTK_SAMPLES} samples")
 
 
 def _departure_figure(key, curves, deps, title):
     """The 2 x 2 departure figure (plot_departure, plot_r_departure): on top, a quantity (left) and its local exponent
-    (right) for the three estimates, over all the modes each has, as (band, line) pairs; under each, the deviation of
-    the N_SMALL Richardson estimate from the N_BIG one (_deviation_panel) with k*; k* (faint) and (N_BIG / N_SMALL) k*
-    dashed on the panel above.
+    (right) for the three estimates, over all the modes each has, as (band, line) pairs, the legend on the left panel
+    only; under each, the deviation of the N_SMALL Richardson estimate from the N_BIG one (_deviation_panel) with k*;
+    k* (faint) and (N_BIG / N_SMALL) k* dashed on the panel above.
 
     Inputs:
     curves: per column (a list of two dicts, left then right): ylabel; log, True for a log y axis; legend, the
-    legend's loc; series, {estimate name (COLOURS): (x, y, err)} in the legend's order; labels, their legend entries.
+    legend's loc, or None for no legend; series, {estimate name (COLOURS): (x, y, err)} in the legend's order; labels,
+    their legend entries.
     deps: per column: dep, post_processing.deviation's dict; ylabel; trusted, the mode (N_BIG / N_SMALL) k* to draw
-    above, or None; extra and extra_label, as in _deviation_panel (right column).
+    above, or None.
     title: the figure's title.
 
     Output: the figure, and its axes (2, 2).
@@ -209,8 +218,9 @@ def _departure_figure(key, curves, deps, title):
         if c["log"]:
             ax_top.set_yscale("log")
         ax_top.set_ylabel(c["ylabel"])
-        ax_top.legend(handles, c["labels"], loc=c["legend"], **style.LEGEND)
-        _deviation_panel(ax_bottom, d["dep"], d["ylabel"], d.get("extra"), d.get("extra_label"))
+        if c["legend"] is not None:
+            ax_top.legend(handles, c["labels"], loc=c["legend"], **style.LEGEND)
+        _deviation_panel(ax_bottom, d["dep"], d["ylabel"])
         if d["dep"]["k_star"] is not None:
             _vline(ax_top, d["dep"]["k_star"], rf"$k^* = {d['dep']['k_star']:,.0f}$", colour="#999999")
             _vline(ax_top, d["trusted"], rf"$({scale})\,k^* = {d['trusted']:,}$")
@@ -222,7 +232,7 @@ def plot_departure(key):
     """The departure figure of the spectrum: lambda_k (left) and a(k) (right) of lambda_k(N_BIG), the Richardson
     estimate at N_BIG and the one at N_SMALL over all the modes each has, bands as in plot_spectrum and
     plot_local_alpha; under each, the deviation of the N_SMALL Richardson estimate from the N_BIG one
-    (post_processing.spectrum_departure, alpha_departure), its moving average, +-SEM, and k*; k* (faint) and
+    (post_processing.spectrum_departure, alpha_departure), its moving average, +-SEM_FACTOR SEM, and k*; k* (faint) and
     (N_BIG / N_SMALL) k*, the trusted range, dashed on the panel above. It takes no N: the sizes are N_BIG and
     N_SMALL. Output: the figure."""
     small, big = f"{N_SMALL // 1000}k", f"{N_BIG // 1000}k"
@@ -240,16 +250,13 @@ def plot_departure(key):
     dep_l, dep_a = spectrum_departure(key), alpha_departure(key)
     trusted = trusted_range(key)
     curves = [dict(ylabel=r"$\lambda_k$", log=True, legend="lower left", series=spectra, labels=labels),
-              dict(ylabel=r"$a(k) := -\,d\ln\lambda_k\,/\,d\ln k$  over  $k/\sqrt{2} \leq k' \leq \sqrt{2}\,k$", log=False,
-                   legend="upper left", series=alphas, labels=labels)]
+              dict(ylabel=r"$\alpha(k)$", log=False, legend=None, series=alphas, labels=labels)]
     deps = [dict(dep=dep_l, trusted=trusted["spectrum"],
                  ylabel=rf"$[\lambda^\infty_k({small}) - \lambda^\infty_k({big})]\;/\;\lambda^\infty_k({big})$"),
-            dict(dep=dep_a, trusted=trusted["alpha"], ylabel=rf"$a^\infty(k;\,{small}) - a^\infty(k;\,{big})$",
-                 extra=np.hypot(dep_a["u_small"], dep_a["u_big"]),
-                 extra_label=rf"$\pm\sqrt{{u_{{{small}}}^2 + u_{{{big}}}^2}}$, $u$: the bands above")]
+            dict(dep=dep_a, trusted=trusted["alpha"], ylabel=rf"$\alpha^\infty(k;\,{small}) - \alpha^\infty(k;\,{big})$")]
     fig, axes = _departure_figure(key, curves, deps, setting(key))
     d = 3 * key["M"] - 7
-    _hline(axes[0, 1], 1 + 1 / d, rf"$a = 1 + 1/d = {1 + 1 / d:.3g}$, $d = 3M - 7 = {d}$")
+    _hline(axes[0, 1], 1 + 1 / d, rf"$\alpha = 1 + 1/d = {1 + 1 / d:.3g}$, $d = 3M - 7 = {d}$")
     return fig
 
 
@@ -307,10 +314,10 @@ def plot_local_alpha(key, N=N_DEFAULT, ax=None):
         labels.append(ESTIMATE[name].replace(r", $T(k)(N)$", ""))
     ax.set_xscale("log")
     ax.set_xlabel("mode $k$")
-    ax.set_ylabel(r"$a(k) := -\,d\ln\lambda_k\,/\,d\ln k$")
+    ax.set_ylabel(r"$\alpha(k) := -\,d\ln\lambda_k\,/\,d\ln k$")
     _legend(ax, handles, labels, setting(key, N) + rf", $k \leq {k_tr:,}$ (trusted)", "best")
     d = 3 * key["M"] - 7
-    _hline(ax, 1 + 1 / d, rf"$a = 1 + 1/d = {1 + 1 / d:.3g}$, $d = 3M - 7 = {d}$")
+    _hline(ax, 1 + 1 / d, rf"$\alpha = 1 + 1/d = {1 + 1 / d:.3g}$, $d = 3M - 7 = {d}$")
     return ax.figure
 
 
@@ -335,7 +342,7 @@ def tail_estimates(key, N, target):
 
 
 def target_name(key, target):
-    return "K-random, $p_j = \\lambda_j$" if target == "K-random" else f"target: {target} (centred)"
+    return "K-random, $p_j = \\lambda_j$" if target == "K-random" else f"target: {target}"
 
 
 def plot_r(key, target, N=N_DEFAULT, k_range=K_FIT, ax=None):
@@ -367,8 +374,9 @@ def plot_r(key, target, N=N_DEFAULT, k_range=K_FIT, ax=None):
     ax.set_xscale("log")
     ax.set_yscale("log")
     ax.set_xlabel(r"$\lambda_k$")
-    ax.set_ylabel(rf"${TAIL}$,  $T(k) := \sum_{{j \geq k}} p_j$")
-    _legend(ax, handles, labels, setting(key, N) + rf", $k \leq {k_tr:,}$ (trusted)" + "\n" + target_name(key, target), "lower right")
+    ax.set_ylabel(rf"${TAIL}$")
+    _legend(ax, handles, labels, setting(key, N) + rf", $k \leq {k_tr:,}$ (trusted)" + "\n" + target_name(key, target)
+            + rf", $T(k) := \sum_{{j \geq k}} p_j$", "lower right")
     return ax.figure, {"r": {target: rs}}
 
 
@@ -377,9 +385,9 @@ def plot_r_departure(key, target):
     k (left) and r(k) (right) of the estimate at N_BIG, the Richardson one at N_BIG and the one at N_SMALL over all
     the modes each has, bands the SEM (left) and the larger of the SEM and the fit error (right); under each, the
     deviation of the N_SMALL Richardson estimate from the N_BIG one (post_processing.tail_departure, r_departure),
-    its moving average, +-SEM, and k*; k* (faint) and (N_BIG / N_SMALL) k* dashed on the panel above. The modes
-    (N_BIG / N_SMALL) k* are computed here, rounded down; they set no trusted range (the r figures use the
-    spectrum's). Output: the figure.
+    its moving average, +-SEM_FACTOR SEM, and k*; k* (faint) and (N_BIG / N_SMALL) k* dashed on the panel above. The modes
+    (N_BIG / N_SMALL) k* are the tail's trusted ranges (post_processing.trusted_tail), which the overview figure uses; the r figures
+    use the spectrum's. Output: the figure.
 
     Inputs:
     target: the key's labelled target, or "K-random".
@@ -398,20 +406,17 @@ def plot_r_departure(key, target):
         r_s, u_fit = local_r_samples(lam_s, T_s, ks)
         rs[name] = (ks, r_s.mean(axis=0), np.maximum(sem_over_rows(r_s), u_fit))
     dep_T, dep_r = tail_departure(key, target), r_departure(key, target)
-    scale = N_BIG / N_SMALL
+    trusted = trusted_tail(key, target)
     curves = [dict(ylabel="$T(k)$", log=True, legend="lower left", series=tails, labels=labels),
-              dict(ylabel=rf"$r(k) := d\ln{TAIL}\,/\,d\ln\lambda_k$  over  $k/\sqrt{{2}} \leq k' \leq \sqrt{{2}}\,k$", log=False,
-                   legend="upper left", series=rs, labels=labels)]
-    deps = [dict(dep=dep_T, trusted=int(scale * dep_T["k_star"]) if dep_T["k_star"] is not None else None,
+              dict(ylabel="$r(k)$", log=False, legend=None, series=rs, labels=labels)]
+    deps = [dict(dep=dep_T, trusted=trusted["tail"] if dep_T["k_star"] is not None else None,
                  ylabel=rf"$[T^\infty(k)({small}) - T^\infty(k)({big})]\;/\;T^\infty(k)({big})$"),
-            dict(dep=dep_r, trusted=int(scale * dep_r["k_star"]) if dep_r["k_star"] is not None else None,
-                 ylabel=rf"$r^\infty(k;\,{small}) - r^\infty(k;\,{big})$",
-                 extra=np.hypot(dep_r["u_small"], dep_r["u_big"]),
-                 extra_label=rf"$\pm\sqrt{{u_{{{small}}}^2 + u_{{{big}}}^2}}$, $u$: the bands above")]
+            dict(dep=dep_r, trusted=trusted["r"] if dep_r["k_star"] is not None else None,
+                 ylabel=rf"$r^\infty(k;\,{small}) - r^\infty(k;\,{big})$")]
     fig, axes = _departure_figure(key, curves, deps, setting(key) + "\n" + target_name(key, target))
     if target == "K-random":
         d = 3 * key["M"] - 7
-        _hline(axes[0, 1], 1 / (2 * (d + 1)), rf"$r_a$ of $a = 1 + 1/d$, $d = {d}$")
+        _hline(axes[0, 1], 1 / (2 * (d + 1)), rf"$r_\alpha$ of $\alpha = 1 + 1/d$, $d = {d}$")
     return fig
 
 
@@ -434,14 +439,14 @@ def plot_local_r(key, target, N=N_DEFAULT, ax=None):
             a_sem = np.maximum(a_u, a_f)
             ra = lambda a: (a - 1) / (2 * a)  # noqa: E731
             handles.append(_band(ax, ks, ra(a), (ra(a + a_sem) - ra(a - a_sem)) / 2, COLOURS[name], ls="--"))
-            labels.append(rf"$r_a(k) := (a(k) - 1)\,/\,2a(k)$, {ESTIMATE[name].split(':')[0]}")
+            labels.append(rf"$r_\alpha(k) := (\alpha(k) - 1)\,/\,2\alpha(k)$, {ESTIMATE[name].split(':')[0]}")
     ax.set_xscale("log")
     ax.set_xlabel("mode $k$")
     ax.set_ylabel(rf"$r(k) := d\ln{TAIL}\,/\,d\ln\lambda_k$")
     _legend(ax, handles, labels, setting(key, N) + rf", $k \leq {k_tr:,}$ (trusted)" + "\n" + target_name(key, target), "best")
     if target == "K-random":
         d = 3 * key["M"] - 7
-        _hline(ax, 1 / (2 * (d + 1)), rf"$r_a$ of $a = 1 + 1/d$, $d = {d}$")
+        _hline(ax, 1 / (2 * (d + 1)), rf"$r_\alpha$ of $\alpha = 1 + 1/d$, $d = {d}$")
     return ax.figure
 
 
@@ -454,22 +459,44 @@ def gamma_centres(P):
 
 
 def krr_name(key, target):
-    return target if target == "K-random" else f"{key['target']} (centred)"
+    return target if target == "K-random" else key["target"]
 
 
-def plot_krr(key, p_range=P_FIT, targets=KRR_TARGETS, ax=None):
+def krr_targets(key):
+    """The targets the key's saved KRR draws hold: the entries of KRR_TARGETS whose losses ("L_thrust", "L_K-random",
+    krr_gpu's names) every saved set has (post_processing.load_krr_draws): a tuple in KRR_TARGETS' order. A run made
+    with --targets K-random (pipeline.py) holds "K-random" alone. Raises FileNotFoundError when the key has no KRR
+    files. The default `targets` of the KRR figures."""
+    sets = load_krr_draws(key)
+    return tuple(t for t in KRR_TARGETS if all("L_" + t in d for d in sets))
+
+
+def tail_targets(key):
+    """The targets the key's tails hold (pipeline.py: the labelled target, unless the key's target is "none", and
+    K-random): a tuple in KRR_TARGETS' order, with the labelled target as "thrust" (krr_gpu's name for it)."""
+    return tuple(t for t in KRR_TARGETS if t == "K-random" or key["target"] != "none")
+
+
+def plot_krr(key, p_range=P_FIT, targets=None, ax=None, eq12=None):
     """The KRR figure: the test loss against the training size for each target, SEM bands, the fit lines on the
-    window.
+    window, and the Cengiz Eqn curve per target when given.
 
     Inputs:
     p_range: the fit window (P_min, P_max) of gamma.
-    targets: "thrust" (the key's labelled target) and "K-random", as saved by krr_gpu.
+    targets: "thrust" (the key's labelled target) and/or "K-random", as saved by krr_gpu; None for the ones the
+        saved draws hold (krr_targets).
     ax: the Axes to draw on; made here if None.
+    eq12: None, or the Cengiz Eqn curve per target, {target: (Ps, E, band)}: Eq. (12)'s prediction E(P) at the
+        training sizes Ps with its band (plots.eq12_vs_krr.eq12_curve, richardson_extrapolated_mode). Drawn faint
+        (EQ12_ALPHA) and dash-dotted in the target's colour, labelled "<target>, Cengiz Eqn", up to the target's
+        largest KRR training size (Amir, 2026-12-15).
 
     Output: the figure, and {"gamma": {target: (gamma, over the draws, of the fit)}}, the labelled target under its name.
     """
     if ax is None:
         _, ax = style.figure()
+    targets = krr_targets(key) if targets is None else targets
+    eq12 = eq12 or {}
     gammas, handles, labels = {}, [], []
     for target in targets:
         P, table = krr_table(key, target)
@@ -481,6 +508,10 @@ def plot_krr(key, p_range=P_FIT, targets=KRR_TARGETS, ax=None):
         gamma, lnC = fit_gamma(P, L, p_range)
         Pf = P[(P >= p_range[0]) & (P <= p_range[1])]
         ax.plot(Pf, np.exp(lnC) * Pf**-gamma, "--", color=style.FIT, lw=style.FIT_LW, zorder=1)
+        if target in eq12:
+            Ps, E, band = (x[eq12[target][0] <= P[-1]] for x in eq12[target])  # up to the KRR's largest P
+            handles.append(_band(ax, Ps, E, band, TARGET_COLOURS[target], alpha=EQ12_ALPHA, ls="-."))
+            labels.append(f"{krr_name(key, target)}, Cengiz Eqn")
     draws = ", ".join(f"{int(d['n_draws'])} draws to $P = {int(d['p_max']):,}$" for d in load_krr_draws(key))
     draws = f"KRR, ridge 0; {int(load_krr_draws(key)[0]['n_test']):,} test events per draw\n{draws}"
     ax.set_xscale("log")
@@ -491,11 +522,12 @@ def plot_krr(key, p_range=P_FIT, targets=KRR_TARGETS, ax=None):
     return ax.figure, {"gamma": gammas}
 
 
-def plot_local_gamma(key, targets=KRR_TARGETS, ax=None):
-    """gamma(P') for each target with its band, the larger of its two uncertainties (post_processing.local_gamma).
-    Output: the figure."""
+def plot_local_gamma(key, targets=None, ax=None):
+    """gamma(P') for each target with its band, the larger of its two uncertainties (post_processing.local_gamma);
+    targets as in plot_krr (None: krr_targets). Output: the figure."""
     if ax is None:
         _, ax = style.figure()
+    targets = krr_targets(key) if targets is None else targets
     handles, labels = [], []
     for target in targets:
         P, table = krr_table(key, target)
@@ -513,13 +545,14 @@ def plot_local_gamma(key, targets=KRR_TARGETS, ax=None):
 # The local exponents of the three laws on one axis
 
 
-def plot_exponents(key, N=N_DEFAULT, targets=KRR_TARGETS, ax=None):
+def plot_exponents(key, N=N_DEFAULT, targets=None, ax=None):
     """gamma(P') and 2 a(k) r(k) for each target, and for K-random also 2 a(k) r_a(k) = a(k) - 1 with
     r_a(k) = (a(k) - 1) / 2 a(k), against one axis where the mode k and the training size P' are identified
-    (k = P'); a(k) and r(k) from the Richardson estimates at N, up to the local exponents' trusted range.
-    Output: the figure."""
+    (k = P'); a(k) and r(k) from the Richardson estimates at N, up to the local exponents' trusted range; targets as
+    in plot_krr (None: krr_targets). Output: the figure."""
     if ax is None:
         _, ax = style.figure()
+    targets = krr_targets(key) if targets is None else targets
     handles, labels = [], []
     k_tr = trusted_at(key, N)["alpha"]
     ks = window_centres(k_tr)
@@ -536,10 +569,10 @@ def plot_exponents(key, N=N_DEFAULT, targets=KRR_TARGETS, ax=None):
         r_k, r_u, r_f = local_r(lam_s, richardson_tails(key, N, target), ks)
         r_sem = np.maximum(r_u, r_f)
         handles.append(_band(ax, ks, 2 * a * r_k, 2 * np.hypot(r_k * a_sem, a * r_sem), c, ls="--"))
-        labels.append(rf"{krr_name(key, target)}: $2a(k)\,r(k)$")
+        labels.append(rf"{krr_name(key, target)}: $2\alpha(k)\,r(k)$")
         if target == "K-random":
             handles.append(_band(ax, ks, a - 1, a_sem, c, ls=":"))
-            labels.append(rf"{krr_name(key, target)}: $2a(k)\,r_a(k) = a(k) - 1$, $r_a := (a - 1)/2a$")
+            labels.append(rf"{krr_name(key, target)}: $2\alpha(k)\,r_\alpha(k) = \alpha(k) - 1$, $r_\alpha := (\alpha - 1)/2\alpha$")
     ax.set_xscale("log")
     ax.set_xlabel("mode $k$ = training size $P$")
     ax.set_ylabel("local exponent")
@@ -547,13 +580,145 @@ def plot_exponents(key, N=N_DEFAULT, targets=KRR_TARGETS, ax=None):
     return ax.figure
 
 
+# The three laws and their local exponents on one figure
+
+
+def plot_overview(key, targets=None, N=N_DEFAULT, k_range=K_FIT, p_range=P_FIT, eq12=None):
+    """The overview figure: three panels on top, one wide panel below.
+
+    Top left: lambda_k / lambda_1 of the Richardson estimate at N (each sample over its own lambda_1) up to the
+    spectrum's trusted range, and the fit lambda_k = A k^(-alpha) on k_range (as plot_spectrum). Top middle: sqrt(T(k))
+    against lambda_k of the Richardson estimate per target, up to the tail's trusted range (trusted_tail_at), and the
+    fit sqrt(T(k)) = B lambda_k^r on k_range (as plot_r). Top right: the KRR test loss L(P) per target with the fit
+    L = C P^(-gamma) on p_range (as plot_krr). Bottom: the local exponents 2 alpha(k) r(k) against the mode k (dashed)
+    and gamma(P) against the training size P (solid) on one log axis, per target, alpha(k) and r(k) of the Richardson
+    estimate at the window centres up to the smaller of the local exponents' trusted range (post_processing.trusted_range)
+    and r(k)'s (trusted_tail). Bands: the SEM over the samples or the draws for the curves on top; for the local
+    exponents the larger of the two uncertainties of post_processing, those of alpha(k) and r(k) added in quadrature
+    for 2 alpha(k) r(k) (as plot_exponents). One colour per target (TARGET_COLOURS) in the three target panels.
+    Legends (Amir, 2026-12-14): the fit lines only, "fit: alpha = ...", with no trusted ranges; with one target its
+    name is left out everywhere, with several the r and KRR entries are the targets' lines, "<target>, fit: r = ...".
+    The title is the setting's two lines only (Amir, 2026-12-15).
+
+    Inputs:
+    targets: "thrust" (the key's labelled target) and/or "K-random"; None for the ones the saved KRR draws hold
+        (krr_targets).
+    N: the sample size of the spectra and the tails (one of NTK_SIZES).
+    k_range, p_range: the fit windows of alpha and r (ranks), and of gamma (training sizes).
+    eq12: None, or the Cengiz Eqn curve per target, {target: (Ps, E, band)}: Eq. (12)'s prediction E(P) at the
+        training sizes Ps with its band (plots.eq12_vs_krr.eq12_curve, richardson_extrapolated_mode; save_all passes
+        it). Drawn faint (EQ12_ALPHA) and dash-dotted in the target's colour, labelled "Cengiz Eqn", up to the
+        target's largest KRR training size (Amir, 2026-12-15): E(P) in the KRR panel, and its local exponent,
+        -d ln E / d ln P by centred differences on the Ps grid, in the bottom panel.
+
+    Output: the figure.
+    """
+    targets = krr_targets(key) if targets is None else targets
+    eq12 = {t: tuple(x[c[0] <= krr_table(key, t)[0][-1]] for x in c) for t, c in (eq12 or {}).items()}  # up to the KRR's largest P
+    fig = plt.figure(figsize=(11, 6.6))
+    grid = fig.add_gridspec(2, 3, height_ratios=[1.1, 1])
+    ax_l, ax_r, ax_k = (fig.add_subplot(grid[0, j]) for j in range(3))
+    ax_b = fig.add_subplot(grid[1, :])
+    lam_s = richardson_samples(key, N)
+    # the spectrum
+    k_tr = trusted_at(key, N)["spectrum"]
+    assert k_range[1] <= k_tr, f"the fit window {k_range} reaches past the spectrum's trusted range {k_tr}"
+    rel = (lam_s / lam_s[:, :1])[:, :k_tr]
+    k = np.arange(1, k_tr + 1)
+    _band(ax_l, k, rel.mean(axis=0), sem_over_rows(rel), COLOURS["richardson"])
+    alpha, lnA = fit_alpha(rel.mean(axis=0), *k_range)
+    kf = np.arange(k_range[0], k_range[1] + 1)
+    fit_line = ax_l.plot(kf, np.exp(lnA) * kf**-alpha, "--", color=style.FIT, lw=style.FIT_LW, zorder=1)[0]
+    ax_l.set_xscale("log")
+    ax_l.set_yscale("log")
+    ax_l.set_xlabel("mode $k$")
+    ax_l.set_ylabel(r"$\lambda_k / \lambda_1$")
+    _legend(ax_l, [fit_line], [rf"fit: $\alpha$ = {exponent(*alpha_with_uncertainties(lam_s, *k_range))}"], None, "lower left")
+    one = len(targets) == 1  # one target: its name is left out of the legends
+    # the r plots
+    handles, labels, k_tails = [], [], {}
+    for target in targets:
+        c = TARGET_COLOURS[target]
+        T_s = richardson_tails(key, N, target)
+        kt = trusted_tail_at(key, target, N)["tail"]
+        assert k_range[1] <= kt, f"the fit window {k_range} reaches past the tail's trusted range {kt} ({target})"
+        T = T_s.mean(axis=0)[:kt]
+        err = sem_over_rows(T_s)[:kt] / (2 * np.sqrt(T))  # d sqrt(T) = dT / 2 sqrt(T)
+        data_line = _band(ax_r, lam_s.mean(axis=0)[:kt], np.sqrt(T), err, c)
+        r, lnB = fit_r(lam_s.mean(axis=0), T_s.mean(axis=0), *k_range)
+        lf = lam_s.mean(axis=0)[k_range[0] - 1 : k_range[1]]
+        fit_line = ax_r.plot(lf, np.exp(lnB) * lf**r, "--", color=style.FIT, lw=style.FIT_LW, zorder=1)[0]
+        fit = rf"fit: $r$ = {exponent(*r_with_uncertainties(lam_s, T_s, *k_range))}"
+        handles.append(fit_line if one else data_line)
+        labels.append(fit if one else f"{krr_name(key, target)}, {fit}")
+        k_tails[target] = trusted_tail_at(key, target, N)["r"]
+    ax_r.set_xscale("log")
+    ax_r.set_yscale("log")
+    ax_r.set_xlabel(r"$\lambda_k$")
+    ax_r.set_ylabel(rf"${TAIL}$")
+    _legend(ax_r, handles, labels, None, "lower right")
+    # KRR
+    handles, labels = [], []
+    for target in targets:
+        P, table = krr_table(key, target)
+        _, L, SEM, _ = KRR_final_loss_fn(key, target)
+        data_line = _band(ax_k, P, L, SEM, TARGET_COLOURS[target])
+        gamma, lnC = fit_gamma(P, L, p_range)
+        Pf = P[(P >= p_range[0]) & (P <= p_range[1])]
+        fit_line = ax_k.plot(Pf, np.exp(lnC) * Pf**-gamma, "--", color=style.FIT, lw=style.FIT_LW, zorder=1)[0]
+        fit = rf"fit: $\gamma$ = {exponent(*gamma_with_uncertainties(P, table, p_range))}"
+        handles.append(fit_line if one else data_line)
+        labels.append(fit if one else f"{krr_name(key, target)}, {fit}")
+        if target in eq12:
+            Ps, E, band = eq12[target]
+            handles.append(_band(ax_k, Ps, E, band, TARGET_COLOURS[target], alpha=EQ12_ALPHA, ls="-."))
+            labels.append(("" if one else f"{krr_name(key, target)}, ") + "Cengiz Eqn")
+    ax_k.set_xscale("log")
+    ax_k.set_yscale("log")
+    ax_k.set_xlabel("training size $P$")
+    ax_k.set_ylabel("test loss $L(P)$")
+    _legend(ax_k, handles, labels, None, "lower left")
+    # the local exponents
+    handles, labels = [], []
+    k_alpha = trusted_at(key, N)["alpha"]
+    for target in targets:
+        c = TARGET_COLOURS[target]
+        ks = window_centres(min(k_alpha, k_tails[target]))
+        a, a_u, a_f = local_alpha(lam_s, ks)
+        r_k, r_u, r_f = local_r(lam_s, richardson_tails(key, N, target), ks)
+        a_sem, r_sem = np.maximum(a_u, a_f), np.maximum(r_u, r_f)
+        who = "" if one else f"{krr_name(key, target)}: "
+        handles.append(_band(ax_b, ks, 2 * a * r_k, 2 * np.hypot(r_k * a_sem, a * r_sem), c, ls="--"))
+        labels.append(who + r"$2\alpha(k)\,r(k)$")
+        P, table = krr_table(key, target)
+        cP = gamma_centres(P)
+        g, g_u, g_f = local_gamma(P, table, cP)
+        handles.append(_band(ax_b, cP, g, np.maximum(g_u, g_f), c))
+        labels.append(who + r"$\gamma(P)$")
+    ax_b.set_xscale("log")
+    ylim = ax_b.get_ylim()  # the data's range, kept when Eq. (12)'s local exponent runs out of it (a mode's last modes)
+    for target in eq12:
+        Ps, E, _ = eq12[target]
+        slope = -np.gradient(np.log(E), np.log(Ps))
+        handles.append(ax_b.plot(Ps, slope, color=TARGET_COLOURS[target], ls="-.", alpha=EQ12_ALPHA)[0])
+        labels.append(("" if one else f"{krr_name(key, target)}: ") + r"$\gamma(P)$ of Cengiz Eqn")
+    ax_b.set_ylim(ylim)
+    ax_b.set_xlabel(r"mode $k$ (for $2\alpha(k)\,r(k)$), training size $P$ (for $\gamma(P)$)")
+    ax_b.set_ylabel("local exponent")
+    _legend(ax_b, handles, labels, None, "best")
+    fig.suptitle(setting(key), fontsize=9)
+    return fig
+
+
 # The two uncertainties of each local exponent (saved under misc/)
 
 
-def plot_uncertainties(key, N=N_DEFAULT, targets=KRR_TARGETS):
+def plot_uncertainties(key, N=N_DEFAULT, targets=None):
     """Three panels, the two uncertainties of each local exponent against its variable (post_processing: over the
-    samples, solid; of the fit, dashed), Richardson estimates at N: a(k); r(k) per target; gamma(P') per target.
+    samples, solid; of the fit, dashed), Richardson estimates at N: a(k); r(k) per target of the tails
+    (tail_targets); gamma(P') per target of the KRR draws (`targets`, as in plot_krr; None: krr_targets).
     Output: the figure."""
+    targets = krr_targets(key) if targets is None else targets
     fig, axes = style.figure(width=2 * style.WIDTH, aspect=0.3, ncols=3)
     ks = window_centres(trusted_at(key, N)["alpha"])
     lam_s = richardson_samples(key, N)
@@ -562,9 +727,9 @@ def plot_uncertainties(key, N=N_DEFAULT, targets=KRR_TARGETS):
     ax.plot(ks, a_u, color=COLOURS["richardson"], label="over the samples (SEM of the per-sample fits)")
     ax.plot(ks, a_f, color=COLOURS["richardson"], ls="--", label="of the fit (weighted by the mean's SEM)")
     ax.set_xlabel("mode $k$")
-    ax.set_ylabel("uncertainty of $a(k)$")
+    ax.set_ylabel(r"uncertainty of $\alpha(k)$")
     ax = axes[1]
-    for target in targets:
+    for target in tail_targets(key):
         r_k, r_u, r_f = local_r(lam_s, richardson_tails(key, N, target), ks)
         ax.plot(ks, r_u, color=TARGET_COLOURS[target], label=f"{krr_name(key, target)}: over the samples")
         ax.plot(ks, r_f, color=TARGET_COLOURS[target], ls="--", label=f"{krr_name(key, target)}: of the fit")
@@ -651,16 +816,30 @@ def table_figure(markdown, title=None):
     return fig
 
 
-def save_all(key, N=N_DEFAULT, k_range=K_FIT, p_range=P_FIT, folder=None):
+def save_all(key, N=N_DEFAULT, k_range=K_FIT, p_range=P_FIT, folder=None, eq12=None):
     """Writes every figure, the tables as figures among them, into plots/pdf/ and plots/png/, under the key's folder
-    (key_folder, or folder, relative to those two) and NTK/, r/<target>/, KRR/, exponents/ or misc/; returns the
-    exponents dict. A figure whose files are not there yet (a key that ran only some steps) is skipped and said so."""
+    (key_folder, or folder, relative to those two) and NTK/, r/<target>/, KRR/, exponents/ or misc/; the departure
+    figures also into the named folder (NAMED/NTK-4-panel, NAMED/r-4-panel/<target>), and the overview figures
+    (plot_overview, one per target the KRR draws hold and, with both, one with both) into
+    NAMED/OVERVIEW/<target or thrust-and-K-random>, all named <event name>__<key folder>; returns the exponents dict.
+    The tail figures run over tail_targets, the KRR ones over krr_targets. A figure whose files are not there yet (a
+    key that ran only some steps) is skipped and said so.
+    eq12: the Cengiz Eqn curve per KRR target for the KRR figure and the overview (plot_krr, plot_overview), {target:
+    (Ps, E, band)}; None computes it here (plots.eq12_vs_krr.eq12_curve in its richardson_extrapolated_mode: about two
+    CPU hours per target, mostly the band)."""
     folder = Path(folder) if folder else key_folder(key)
-    exponents, targets = {}, (key["target"], "K-random")
+    exponents, targets = {}, tail_targets(key)
+    if eq12 is None:
+        try:
+            from plots.eq12_vs_krr import eq12_curve, richardson_extrapolated_mode  # imported here: eq12_vs_krr imports this module
+            eq12 = {t: eq12_curve(key, t, N, richardson_extrapolated_mode)[:3] for t in krr_targets(key)}
+        except FileNotFoundError as missing:
+            eq12 = {}
+            print(f"Cengiz Eqn: skipped, no data yet ({missing.filename})")
     figures = {"NTK/departure": (plot_departure, {}), "NTK/spectrum": (plot_spectrum, dict(N=N, fit=False)),
                "NTK/local_alpha": (plot_local_alpha, dict(N=N)), "NTK/spectrum_and_local_alpha": (plot_spectrum_and_alpha, dict(N=N)),
                "NTK/spectrum_fit": (plot_spectrum, dict(N=N, k_range=k_range)),
-               "KRR/krr": (plot_krr, dict(p_range=p_range)), "KRR/local_gamma": (plot_local_gamma, {}),
+               "KRR/krr": (plot_krr, dict(p_range=p_range, eq12=eq12)), "KRR/local_gamma": (plot_local_gamma, {}),
                "exponents/local_exponents": (plot_exponents, dict(N=N)), "misc/uncertainties": (plot_uncertainties, dict(N=N))}
     for t in targets:
         figures[f"r/{t}/departure"] = (plot_r_departure, dict(target=t))
@@ -669,7 +848,8 @@ def save_all(key, N=N_DEFAULT, k_range=K_FIT, p_range=P_FIT, folder=None):
         PLOT_TYPES.setdefault(f"r/{t}/departure", f"r-departure-4-panels-{t}")
         PLOT_TYPES.setdefault(f"r/{t}/r_plot", f"r-plot-{t}")
         PLOT_TYPES.setdefault(f"r/{t}/r_local", f"r-local-exponent-{t}")
-    stem = f"{event_name(key)}__{folder.name}"  # the figure's name in plots/by-plot-type/<plot type>/
+    stem = f"{event_name(key)}__{folder.name}"  # the figure's name in plots/by-plot-type/<plot type>/ and NAMED
+    copies = {"NTK/departure": NAMED / "NTK-4-panel", **{f"r/{t}/departure": NAMED / "r-4-panel" / t for t in targets}}
     for name, (fn, kw) in figures.items():
         try:
             out = fn(key, **kw)
@@ -680,7 +860,21 @@ def save_all(key, N=N_DEFAULT, k_range=K_FIT, p_range=P_FIT, folder=None):
         if isinstance(out, tuple):
             for k, v in out[1].items():
                 exponents.setdefault(k, {}).update(v)
+        if name in copies:
+            style.save_in(fig, copies[name], stem, close=False)
         style.save(fig, folder / name, by_type=(PLOT_TYPES[name], stem))
+    try:
+        have = krr_targets(key)
+    except FileNotFoundError as missing:
+        have = ()
+        print(f"overview: skipped, no KRR draws yet ({missing.filename})")
+    for sub, ts in [(t, (t,)) for t in have] + ([("thrust-and-K-random", have)] if len(have) == 2 else []):
+        try:
+            fig = plot_overview(key, ts, N, k_range, p_range, {t: eq12[t] for t in ts if t in eq12})
+        except FileNotFoundError as missing:
+            print(f"overview ({sub}): skipped, no data yet ({missing.filename})")
+            continue
+        style.save_in(fig, NAMED / OVERVIEW / sub, stem)
     tables = {}
     if "alpha" in exponents and "r" in exponents:
         tables["NTK/alpha_r_table"] = estimates_table(exponents, N)

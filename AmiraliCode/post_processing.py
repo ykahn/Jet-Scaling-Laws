@@ -328,7 +328,7 @@ def local_gamma(P, table, centres_P, min_points=5):
 # over k / MA_FACTOR <= k' <= MA_FACTOR k, and the SEM is smoothed the same way before the comparison.
 N_BIG, N_SMALL = NTK_SIZES[0], NTK_SIZES[1]
 MA_FACTOR = 2 ** 0.25  # the moving average's half-width, as a factor in k
-SEM_FACTOR = 2  # the departure's threshold, in SEMs of the deviation
+SEM_FACTOR = 2  # the departure's threshold, in SEMs of the deviation (1 SEM fires on the thrust tail's constant 3% offset)
 RUN = 2.0  # the deviation must stay beyond the threshold over this factor in k to count as the departure
 
 
@@ -584,3 +584,30 @@ def KRR_final_loss_fn(key, target):
     n = (~np.isnan(table)).sum(axis=0)  # the draws at each P': the column's entries that are not NaN
     # np.nanmean, np.nanstd: the mean and the standard deviation, leaving out NaN
     return P_array, np.nanmean(table, axis=0), np.nanstd(table, axis=0, ddof=1) / np.sqrt(n), n
+
+
+def trusted_tail(key, target):
+    """The last mode trusted at N_BIG for a target's tail T(k) and for its local exponent r(k): a dict
+    {"tail": k, "r": k}, each (N_BIG / N_SMALL) k* of tail_departure or r_departure, rounded down, and N_BIG / 2 (all
+    the modes of the Richardson estimate) when no departure is found; k_star holds the two k*. The tail's counterpart
+    of trusted_range, cached the same way (_trusted_tails).
+
+    Inputs:
+    target: the key's labelled target, or "K-random".
+    """
+    name = json.dumps(key, sort_keys=True, default=str) + target
+    if name not in _trusted_tails:
+        stars = {"tail": tail_departure(key, target)["k_star"], "r": r_departure(key, target)["k_star"]}
+        _trusted_tails[name] = {q: (int(N_BIG / N_SMALL * k) if k is not None else N_BIG // 2) for q, k in stars.items()}
+        _trusted_tails[name]["k_star"] = stars
+    return _trusted_tails[name]
+
+
+_trusted_tails = {}  # trusted_tail's results by key and target (the departures take a while)
+
+
+def trusted_tail_at(key, target, N):
+    """trusted_tail scaled to the sample size N, as trusted_at: {"tail": k, "r": k}, (N / N_SMALL) k* rounded down
+    and at most N / 2; N / 2 where no departure was found."""
+    stars = trusted_tail(key, target)["k_star"]
+    return {q: (min(int(N / N_SMALL * k), N // 2) if k is not None else N // 2) for q, k in stars.items()}
