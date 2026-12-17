@@ -1,6 +1,6 @@
 """The CMEnergies narrative: ridgeless KRR on the Z -> q qbar shower and on the uniform shower (M drawn from the Z
 shower's final multiplicities) at 14 collision energies from 91.188 GeV to 2 TeV, for alpha_s = 0.05, 0.1365, 0.25 and 0.5,
-fixed and running (massless quarks, EFP20 standardized, NTK depth 4, sigma_b^2 = 0.1, the K-random target).
+fixed and running, except 0.5 running, which Pythia cannot shower (massless quarks, EFP20 standardized, NTK depth 4, sigma_b^2 = 0.1, the K-random target).
 
 Figures (plots/CMEnergies/):
   KRRd_4E_as<alpha_s><fixed|running>   two panels at four energies (91.2, 250, 630, 1587 GeV): left the test loss L(P')
@@ -43,7 +43,8 @@ ENERGY_COLOURS = ("#d62728", "#f39c12", "#3498db", "#1a237e")  # the four energi
 
 def key(process, ecm, alpha_s, running):
     """The shower key of the process at sqrt(s) = ecm with alpha_s fixed (running = False) or running."""
-    return dict(process=process, ecm=ecm, alpha_s=alpha_s, alpha_s_running=running, massless=True, M="shower",
+    # ecm as a float: pipeline.py parses --ecm as one, so the data folders read E151.0, not E151 (keys.event_name)
+    return dict(process=process, ecm=float(ecm), alpha_s=alpha_s, alpha_s_running=running, massless=True, M="shower",
                 features="efpV3D20", target="none", depth=4, normalize="none", sb2=0.1, gauss=None)
 
 
@@ -132,6 +133,8 @@ def save():
     written = []
     for alpha_s in ALPHAS:
         for running in (False, True):
+            if running and alpha_s == 0.5:  # not generated: Pythia's one-loop running at alpha_s(m_Z) = 0.5 does not shower
+                continue
             fig, drawn = plot_four_energies(alpha_s, running)
             name = f"KRRd_4E_as{alpha_s}" + ("running" if running else "fixed")
             if drawn:

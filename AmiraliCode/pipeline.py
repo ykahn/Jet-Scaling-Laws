@@ -20,11 +20,14 @@ from pathlib import Path
 
 import numpy as np
 
-from keys import (EVENTS_PER_SEED, KRR_DRAWS, KRR_N_TEST, KRR_TARGETS, NTK_SAMPLES, NTK_SIZES, STEPS, draw_slices,
+from keys import (EVENTS_PER_SEED, KRR_DRAWS, KRR_N_TEST, KRR_TARGETS, N_STD, NTK_SAMPLES, NTK_SIZES, STEPS, draw_slices,
                   key_from_args, key_of, layout, paths, sample_slices, save_atomic, seed_files, seed_number,
                   standardization, standardized_rows, zqq_key)
 
 HIST_SEEDS = 10  # seed files of the Z shower whose final multiplicities a uniform shower draws from (1e6 showers)
+MAX_REPLACED = 64  # degenerate training events replaced per KRR draw at most (save_krr_draws); more means something else is wrong
+SHOWER_MIN_M = 3  # a shower key's rows are the final states with at least this many partons: a shower without an
+# emission is the same back-to-back point for every event, and repeated rows make the kernel matrix singular
 STALE_SECONDS = 3600  # a part file (keys.save_atomic) older than this was left by a killed job: deleted
 from targets import TARGETS
 
@@ -118,10 +121,13 @@ def make_events(key, n_rows, workers=1):
         with ProcessPoolExecutor(workers) as pool:
             list(pool.map(generate_seed, repeat(key), missing, *map(repeat, extra)))
     files = seed_files(folder, "npz")
-    while events_at_M(files, key["M"]) < n_rows:
+    have = events_at_M(files, key["M"])  # counted once; each batch adds its own count
+    while have < n_rows:
         batch = range(len(files) + 1, len(files) + 1 + workers)
         with ProcessPoolExecutor(workers) as pool:
-            files += list(pool.map(generate_seed, repeat(key), batch, *map(repeat, extra)))
+            new = list(pool.map(generate_seed, repeat(key), batch, *map(repeat, extra)))
+        files += new
+        have += events_at_M(new, key["M"])
     return files
 
 
@@ -130,25 +136,43 @@ def remove_stale_parts(folder):
     writing (a time limit) leaves them. The age guard keeps a live writer's file: another key's job may be writing the
     targets of the same event set at the same time."""
     for f in Path(folder).glob("part*_*"):
-        if time.time() - f.stat().st_mtime > STALE_SECONDS:
-            f.unlink()
-            print(f, "stale, deleted")
+        try:  # another task of the same step may rename or delete the file between the listing and here
+            if time.time() - f.stat().st_mtime > STALE_SECONDS:
+                f.unlink(missing_ok=True)
+                print(f, "stale, deleted")
+        except FileNotFoundError:
+            continue
 
 
 def events_at_M(files, M):
-    """The number of events with an M-particle snapshot in the seed files (the rows they give at M); every event for
-    M = "shower"."""
-    return sum(len(np.load(f)["final_M" if M == "shower" else f"snap{M - 2}_event"]) for f in files)
+    """The number of events with an M-particle snapshot in the seed files (the rows they give at M); for M = "shower",
+    the events with at least SHOWER_MIN_M partons in the final state."""
+    if M == "shower":
+        return sum(int((np.load(f)["final_M"] >= SHOWER_MIN_M).sum()) for f in files)
+    return sum(len(np.load(f)[f"snap{M - 2}_event"]) for f in files)
+
+
+def files_for_rows(files, M, n_rows):
+    """The shortest prefix of the seed files that holds n_rows rows at M (the files the row table uses); stops if all
+    of them hold fewer. Every features or targets task works on this same prefix, so a set with more files than
+    the table needs (filled for a larger M, or topped up while a task runs) costs nothing extra and leaves no gap."""
+    have = 0
+    for i, f in enumerate(files):
+        have += events_at_M([f], M)
+        if have >= n_rows:
+            return files[: i + 1]
+    raise AssertionError(f"the seed files hold {have} rows at M = {M}, the row table needs {n_rows}: run the events step first")
 
 
 def multiplicity_histogram(key):
     """The final multiplicities of the Z shower that the uniform shower key mirrors (zqq_key), counted over its first
-    HIST_SEEDS seed files: a dict M -> count. Stops if those seed files are not there yet."""
+    HIST_SEEDS seed files, M >= SHOWER_MIN_M only (the rows a shower key uses): a dict M -> count. Stops if those seed
+    files are not there yet."""
     folder = paths(zqq_key(key))["events"]
     files = [folder / f"seed{s}.npz" for s in range(1, HIST_SEEDS + 1)]
     assert all(f.exists() for f in files), f"the uniform shower needs seed1-{HIST_SEEDS} of the Z shower in {folder} first"
     M, counts = np.unique(np.concatenate([np.load(f)["final_M"] for f in files]), return_counts=True)
-    return dict(zip(M.tolist(), counts.tolist()))
+    return {m: n for m, n in zip(M.tolist(), counts.tolist()) if m >= SHOWER_MIN_M}
 
 
 def generate_seed(key, seed, hist=None):
@@ -199,11 +223,7 @@ def make_features(key, workers=1, part=(0, 1)):
     part: (i, n): only the seed files i, i + n, ... (counting from 0), for a job array.
     """
     p = paths(key)
-    files = seed_files(p["events"], "npz")
-    assert files, f"no seed files in {p['events']}: run the events step first"
-    if part[0] == 0:  # the first task checks the event set is complete (the chain's later steps wait for every task)
-        have = events_at_M(files, key["M"])
-        assert have >= layout()["end"], f"the seed files hold {have} rows at M = {key['M']}, the row table needs {layout()['end']}: run the events step first"
+    files = files_for_rows(seed_files(p["events"], "npz", allow_gap=True), key["M"], layout()["end"])
     p["features"].mkdir(parents=True, exist_ok=True)
     remove_stale_parts(p["features"])
     with ProcessPoolExecutor(workers) as pool:
@@ -213,9 +233,9 @@ def make_features(key, workers=1, part=(0, 1)):
 def features_of_seed(key, event_file):
     """The features of one seed file's M-particle snapshot (EFP_Vvertex_features_generation.efps_chunked), saved. With
     massless quarks the EFPs of graphs that cannot be M-coloured vanish identically and are dropped (drop_noncolourable);
-    with masses they are kept. For a shower key, the final states' features, computed by multiplicity (by_multiplicity)
-    with every graph kept. For a Q-vector feature set (qvec_set), the Q-vectors of the snapshot (qvectors.qvectors), a
-    fixed M only."""
+    with masses they are kept. For a shower key, the features of the final states with at least SHOWER_MIN_M partons,
+    computed by multiplicity (by_multiplicity) with every graph kept. For a Q-vector feature set (qvec_set), the
+    Q-vectors of the snapshot (qvectors.qvectors), a fixed M only."""
     from EFP_Vvertex_features_generation import efps_chunked
 
     out = paths(key)["features"] / f"{event_file.stem}.npy"
@@ -229,7 +249,8 @@ def features_of_seed(key, event_file):
                 X = qvectors(f[f"snap{key['M'] - 2}_p"], qvec_set(key["features"]), key["M"])
             elif key["M"] == "shower":
                 V, D = feature_set(key["features"])
-                X = by_multiplicity(f["final_p"], f["final_M"], lambda events: efps_chunked(events, V, D))
+                rows = f["final_M"] >= SHOWER_MIN_M
+                X = by_multiplicity(f["final_p"][rows], f["final_M"][rows], lambda events: efps_chunked(events, V, D))
             else:
                 V, D = feature_set(key["features"])
                 X = efps_chunked(f[f"snap{key['M'] - 2}_p"], V, D, drop_noncolourable=key["massless"])
@@ -260,7 +281,7 @@ def make_targets(key, workers=1, part=(0, 1)):
     the feature rows. Inputs as make_features. Stops for a key with target "none" or M = "shower"."""
     assert key["target"] != "none" and key["M"] != "shower", "no labelled target for this key"
     p = paths(key)
-    files = seed_files(p["events"], "npz")[part[0] :: part[1]]
+    files = files_for_rows(seed_files(p["events"], "npz", allow_gap=True), key["M"], layout()["end"])[part[0] :: part[1]]
     p["targets"].mkdir(parents=True, exist_ok=True)
     remove_stale_parts(p["targets"])
     with ProcessPoolExecutor(workers) as pool:
@@ -391,12 +412,17 @@ def save_krr_draws(key, p_max, n_draws, targets=KRR_TARGETS):
 
     Output: L<depth>_P<p_max>_NT<n_test>_gpu.npz in paths(key)["krr"], holding P_array (the checkpoints P'),
     L_<target> for each target in `targets` (shape (n_draws, len(P_array)): row k is draw k's loss at each P'),
-    seconds (each draw's time in krr_gpu), p_max, n_test, n_draws, depth, sb2 and normalize. Skipped if it exists and
-    holds every target asked for; stops if it exists without one of them (made with fewer targets: move it away to redo).
+    seconds (each draw's time in krr_gpu, redone attempts included), replaced (the training events each draw
+    replaced, shape (n_draws,)), p_max, n_test, n_draws, depth, sb2 and normalize. Skipped if it exists and holds
+    every target asked for; stops if it exists without one of them (made with fewer targets: move it away to redo).
 
-    Method: krr_gpu on each draw in turn, while the next draw's events are read and standardized (read_ahead).
+    Method: krr_gpu on each draw in turn, while the next draw's events are read and standardized (read_ahead). A
+    training event that adds nothing to the events before it within rounding (krr_gpu.DegenerateEvent: the ridgeless
+    fit does not exist) is replaced, at the same position, by an event from the standardization block
+    (replacement_row), so that the fit at every checkpoint P' still uses P' events, and the draw is redone; the file
+    records how many events each draw replaced ("replaced", shape (n_draws,)).
     """
-    from krr_gpu import krr_gpu  # imported here: cupy
+    from krr_gpu import DegenerateEvent, krr_gpu  # imported here: cupy
 
     assert all(target in KRR_TARGETS for target in targets), targets
     out = paths(key)["krr"] / f"L{key['depth']}_P{p_max}_NT{KRR_N_TEST}_gpu.npz"
@@ -410,19 +436,46 @@ def save_krr_draws(key, p_max, n_draws, targets=KRR_TARGETS):
     assert n_draws > 0, n_draws
     mean, sd, y_mean = standardization(key)
     L = {target: [] for target in targets}  # each draw's loss (not the Cholesky factor), one list per target
-    seconds = []
-    for X_train, y_train, X_test, y_test in read_ahead(draws(key, p_max, n_draws, mean, sd, y_mean)):
+    seconds, replaced = [], []
+    for k, (X_train, y_train, X_test, y_test) in enumerate(read_ahead(draws(key, p_max, n_draws, mean, sd, y_mean))):
         assert "thrust" not in targets or y_train is not None, "the key's rows carry no labels (a Gaussian key, or target none): no labelled target to compute"
         t = time.perf_counter()
-        res = krr_gpu(X_train, y_train, X_test, y_test, key["depth"], key["sb2"], targets)
+        events = []  # the training positions replaced in this draw, in order
+        while True:
+            try:
+                res = krr_gpu(X_train, y_train, X_test, y_test, key["depth"], key["sb2"], targets)
+                break
+            except DegenerateEvent as e:
+                assert len(events) < MAX_REPLACED, f"draw {k}: {len(events)} events replaced already ({e})"
+                row = replacement_row(p_max, k, len(events))
+                X_row, y_row = standardized_rows(key, slice(row, row + 1), mean, sd, y_mean)
+                X_train[e.event] = X_row[0]
+                if y_train is not None:
+                    y_train[e.event] = y_row[0]
+                events.append(e.event)
+                print(f"draw {k}: {e}; replaced by row {row} of the standardization block, draw redone")
         seconds.append(time.perf_counter() - t)
+        replaced.append(len(events))
         for target in L:
             L[target].append(res["L_" + target])
     out.parent.mkdir(parents=True, exist_ok=True)
-    save_atomic(np.savez, out, P_array=res["P_array"], seconds=np.array(seconds), p_max=p_max, n_test=KRR_N_TEST, n_draws=n_draws,
-             depth=key["depth"], sb2=key["sb2"], normalize=key["normalize"],
+    save_atomic(np.savez, out, P_array=res["P_array"], seconds=np.array(seconds), replaced=np.array(replaced), p_max=p_max,
+             n_test=KRR_N_TEST, n_draws=n_draws, depth=key["depth"], sb2=key["sb2"], normalize=key["normalize"],
              **{"L_" + t: np.array(v) for t, v in L.items()})
-    print(out, f"{n_draws} draws, {sum(seconds) / 60:.1f} min in krr_gpu")
+    print(out, f"{n_draws} draws, {sum(seconds) / 60:.1f} min in krr_gpu, {sum(replaced)} training events replaced in {sum(r > 0 for r in replaced)} draws")
+
+
+def replacement_row(p_max, k, j):
+    """The row of the table that replaces the j-th degenerate training event of draw k of the KRR set with p_max
+    (save_krr_draws): a row of the standardization block (the first N_STD rows, used by no spectrum or draw; they only
+    set the mean and sd), MAX_REPLACED rows per draw, the sets one after the other in KRR_DRAWS's order, so that no two
+    draws of any set share a replacement. The replacement is an event of the same sample at the same position, so
+    that the fit at each checkpoint P' still uses P' events."""
+    assert 0 <= j < MAX_REPLACED, j
+    sets = [p for p, _ in KRR_DRAWS]
+    before = sum(n for _, n in KRR_DRAWS[: sets.index(p_max)])  # the draws of the earlier sets
+    assert sum(n for _, n in KRR_DRAWS) * MAX_REPLACED <= N_STD, "the standardization block cannot hold every draw's replacements"
+    return layout()["std_start"] + (before + k) * MAX_REPLACED + j
 
 
 if __name__ == "__main__":

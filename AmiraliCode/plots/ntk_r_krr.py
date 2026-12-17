@@ -87,6 +87,7 @@ PROCESS = {"Zqq": r"$Z \to q\bar q$", "Zuu": r"$Z \to u\bar u$", "uniform": "uni
 COLOURS = {"N": style.BLUE, "richardson": style.ORANGE, "richardson_small": style.GREEN}  # the estimates at N, and at N_SMALL
 DEVIATION = "#444444"  # the departure figure's deviation curves
 TARGET_COLOURS = {"thrust": style.BLUE, "K-random": style.GREEN}  # the KRR curves and the exponents plot
+EQ12_ALPHA = 0.5  # Eq. (12)'s curves in the overview are drawn this faint (plot_overview's eq12)
 ESTIMATE = {"N": r"$\lambda_k(N)$, $T(k)(N)$", "richardson": r"Richardson: $2x(N) - x(N/2)$"}  # legend entries
 TAIL = r"\sqrt{T(k)}"
 

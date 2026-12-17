@@ -1,8 +1,14 @@
+import faulthandler
+
 import numpy as np
 import pythia8mc
 
 QUARKS = {"Zqq": (1, 2, 3, 4, 5), "Zuu": (2,)}  # the quarks the Z decays to, by the key's process: d, u, s, c, b; u only
 SNAPSHOT_MAX = 12  # a seed file keeps the snapshots with at most this many partons (and always the final state)
+WATCHDOG_EVENTS, WATCHDOG_SECONDS = 1000, 600  # if 1000 showers take longer than 10 min, the settings do not shower
+# (alpha_s = 0.5 running: Pythia raises pTmin to the GeV range and never returns): the process exits (faulthandler's
+# watchdog thread, which fires while Pythia is inside C code, where a Python signal handler would not), and the job
+# stops instead of running to its limit. Armed once per WATCHDOG_EVENTS: arming it per event costs 10% of Pythia's time
 
 
 def settings(seed, ecm=91.188, alpha_s=0.1365, alpha_s_order=1, pT_min=0.5, massless=False, quarks=QUARKS["Zqq"]):
@@ -110,10 +116,13 @@ def generate(n_events, seed, **kwargs):
     pythia = make_pythia(seed, **kwargs)
     finals, snaps = [], {}
     for e in range(n_events):
+        if e % WATCHDOG_EVENTS == 0:
+            faulthandler.dump_traceback_later(WATCHDOG_SECONDS, exit=True)  # a traceback on stderr, then the process exits
         assert pythia.next()
         finals.append(final_state(pythia.event))
         for k, (p, pdg, splitting) in enumerate(snapshots(pythia.event, SNAPSHOT_MAX), start=1):
             snaps.setdefault(k, []).append((e, p, pdg, splitting))
+    faulthandler.cancel_dump_traceback_later()
     return finals, snaps, pythia.settings.parm("Pythia:versionNumber")
 
 

@@ -19,11 +19,12 @@
 #   --cpus N [8]               cores of each GPU job (K-random only needs 1; 16 with the labelled target's dstemr)
 #   --targets "T ..." [K-random]   the targets of the tails and the KRR losses
 #   --tag NAME                 appended to the job names (the log files are named after them)
+#   --sbatch "OPTS"            extra sbatch options for every job of the chain (--exclude=fc10611, ...)
 # Prints one line: events=<ID or -> features=<ID> spectra=<ID> krr=<ID> clean=<ID> (events=<ID> alone with --events-only).
 set -euo pipefail
 cd "$(dirname "$0")"
 EVENTS=1; EVENTS_ONLY=0; AFTER=""; AFTER_ANY=""; EVENTS_TIME=3:00:00; FEATURES_TASKS=16; FEATURES_TIME=1:00:00; FEATURES_MEM=8G
-SPECTRA_TIME=1:30:00; SPECTRA_MEM=32G; SPECTRA_ARRAY=0-9; KRR_TIME=3:00:00; KRR_MEM=32G; CPUS=8; TARGETS="K-random"; TAG=""
+SPECTRA_TIME=1:30:00; SPECTRA_MEM=32G; SPECTRA_ARRAY=0-9; KRR_TIME=3:00:00; KRR_MEM=32G; CPUS=8; TARGETS="K-random"; TAG=""; SBATCH_OPTS=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --no-events) EVENTS=0; shift ;;
@@ -42,6 +43,7 @@ while [ $# -gt 0 ]; do
         --cpus) CPUS=$2; shift 2 ;;
         --targets) TARGETS=$2; shift 2 ;;
         --tag) TAG=$2; shift 2 ;;
+        --sbatch) SBATCH_OPTS=$2; shift 2 ;;
         --) shift; break ;;
         *) echo "run_key.sh: unknown option $1" >&2; exit 2 ;;
     esac
@@ -54,11 +56,12 @@ SUFFIX=${TAG:+-$TAG}
 mkdir -p ../data/logs
 
 SUBMITTED=""
-submit() {  # submit VAR <sbatch options...> <file>: VAR gets the job ID; if sbatch fails, the chain's jobs submitted
-    # before it (they would wait for nothing, or run alone) are cancelled and the script stops
+submit() {  # submit VAR <sbatch options...> <file>: VAR gets the job ID (SBATCH_OPTS, the --sbatch options, go to every
+    # job); if sbatch fails, the chain's jobs submitted before it (they would wait for nothing, or run alone) are
+    # cancelled and the script stops
     local var=$1 id
     shift
-    if ! id=$(sbatch --parsable "$@" | cut -d';' -f1) || [ -z "$id" ]; then
+    if ! id=$(sbatch --parsable $SBATCH_OPTS "$@" | tail -n1 | cut -d';' -f1) || ! [[ $id =~ ^[0-9]+$ ]]; then
         [ -n "$SUBMITTED" ] && scancel $SUBMITTED
         echo "run_key.sh: sbatch failed ($*); cancelled the chain's jobs submitted before it: ${SUBMITTED:-none}" >&2
         exit 1

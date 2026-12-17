@@ -6,7 +6,8 @@ A key is a dict of the physics choices that define an event type:
 process ("Zqq": Z -> q qbar, q = d, u, s, c, b; "Zuu": Z -> u ubar only; "uniform": gen_uniform.py), ecm, alpha_s and
 alpha_s_running set the Pythia events, and massless whether the quarks are massless (Pythia's
 masses otherwise: u, d 0.33, s 0.5, c 1.5, b 4.8 GeV); M is the multiplicity of the parton snapshot taken
-from each event, or "shower" for the final state of the shower, each event with its own number of partons; features
+from each event, or "shower" for the final state of the shower, each event with its own number of partons, at least
+pipeline.SHOWER_MIN_M = 3 (a shower without an emission is the same point for every event); features
 names the feature set (efpV<V>D<D>: the EFPs of multigraphs of at most V vertices and D edges; Q<nq>: the Q-vectors of
 nq quantiles, qvectors.py); target is the labelled target (thrust,
 or "none" for no labelled target, as for a shower key, where thrust's exact algorithm is out of reach; the K-random
@@ -155,13 +156,13 @@ def draw_slices(p_max, k):
 
 
 def save_atomic(save, path, *args, **kwargs):
-    """save(path, *args, **kwargs) all or nothing: the file is written under the name part<pid>_<name> and renamed to
-    path at the end, so a job killed while writing leaves no half-written file under the final name (a rename is one
-    operation; the part file it leaves never matches seed_files' names), and two jobs writing the same file (two keys
-    that share an event set, making its targets) do not write into one part file. save: np.save, np.savez,
-    gen_Zqq.save, ...; numpy keeps a name that ends in its own suffix."""
+    """save(path, *args, **kwargs) all or nothing: the file is written under the name part<host>-<pid>_<name> and
+    renamed to path at the end, so a job killed while writing leaves no half-written file under the final name (a
+    rename is one operation; the part file it leaves never matches seed_files' names), and two jobs writing the same
+    file (two keys that share an event set, making its targets, on two nodes) do not write into one part file. save:
+    np.save, np.savez, gen_Zqq.save, ...; numpy keeps a name that ends in its own suffix."""
     path = Path(path)
-    part = path.with_name(f"part{os.getpid()}_{path.name}")
+    part = path.with_name(f"part{os.uname().nodename}-{os.getpid()}_{path.name}")
     save(part, *args, **kwargs)
     os.replace(part, path)
 
@@ -172,12 +173,16 @@ def seed_number(path):
     return int(m[1]) if m else None
 
 
-def seed_files(folder, suffix):
+def seed_files(folder, suffix, allow_gap=False):
     """The files seed1.<suffix>, seed2.<suffix>, ... in folder, in seed order, other files ignored; the seeds must be
-    1, 2, ... with no gap."""
+    1, 2, ... with no gap, or, with allow_gap, the run of seeds 1, 2, ... up to the first gap is returned (an events
+    job adding files to the set writes a batch out of order: a reader that needs only a prefix takes what is there)."""
     seeds = {seed_number(p): p for p in folder.glob(f"*.{suffix}") if seed_number(p) is not None}
-    assert sorted(seeds) == list(range(1, len(seeds) + 1)), f"seeds with a gap in {folder}"
-    return [seeds[s] for s in sorted(seeds)]
+    run = []
+    while len(run) + 1 in seeds:
+        run.append(seeds[len(run) + 1])
+    assert allow_gap or len(run) == len(seeds), f"seeds with a gap in {folder}"
+    return run
 
 
 @lru_cache(maxsize=None)

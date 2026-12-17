@@ -531,7 +531,8 @@ def richardson_tails(key, N, target):
 
 def load_krr_draws(key):
     """The saved sets of KRR draws of the key (pipeline.save_krr_draws), one npz per entry of KRR_DRAWS, as a list of
-    dicts: P_array, L_<target> (shape (n_draws, len(P_array))), seconds, p_max, n_test, n_draws, depth, sb2, normalize."""
+    dicts: P_array, L_<target> (shape (n_draws, len(P_array))), seconds, replaced (files written from 2026-12-14 on:
+    the degenerate training events each draw replaced), p_max, n_test, n_draws, depth, sb2, normalize."""
     return [dict(np.load(paths(key)["krr"] / f"L{key['depth']}_P{p_max}_NT{KRR_N_TEST}_gpu.npz"))
             for p_max, _ in KRR_DRAWS]
 

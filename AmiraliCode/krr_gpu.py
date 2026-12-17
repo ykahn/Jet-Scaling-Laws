@@ -25,6 +25,21 @@ from cupyx.scipy.linalg import solve_triangular
 
 from ntk_gpu import EPS, SB2, kernel_panels_gpu, ntk_diag, ntk_gpu
 
+NEGATIVE_TOL = 1e-6  # a K-random e^2 above -NEGATIVE_TOL K(x, x) is rounding, set to 0 (test_errors_gpu)
+
+
+class DegenerateEvent(AssertionError):
+    """K_P is not positive definite in float64, or training event `event` (0-based, in the draw's order) has rho
+    within rounding of 0: the event adds nothing to the events before it, so the ridgeless fit does not exist.
+    Shower keys at small alpha_s have such pairs: to first order in eta = m^2/s of a collinear pair, the EFPs of a
+    3-parton final state depend on eta only, so two such events with the same pair mass have the same features to
+    O(eta^2), below float64's resolution of the NTK's angles. pipeline.save_krr_draws replaces the event and redoes
+    the draw."""
+
+    def __init__(self, event, why):
+        self.event = int(event)
+        super().__init__(f"{why}: training event {self.event}")
+
 
 def krr_gpu(X_train, y_train, X_test, y_test, depth=4, sb2=SB2, targets=("thrust", "K-random"), panel_width=2048,
             chunk=10_000, skip_e2=True):
@@ -46,6 +61,8 @@ def krr_gpu(X_train, y_train, X_test, y_test, depth=4, sb2=SB2, targets=("thrust
     "rho": cholesky_train_gpu's, (P,).
     "L_<target>": the loss at each P', (len(P_array),); "SEM_L_<target>": its SEM over the n test events.
     "e2_<target>": each test event's e^2 at P_array_coarse, (len(P_array_coarse), n); only if skip_e2 is False.
+
+    Raises DegenerateEvent (cholesky_train_gpu) when a training event adds nothing to the events before it.
 
     Method: cholesky_train_gpu, train_labels_gpu, then test_errors_gpu on the test events a chunk at a time, summed
     on the GPU. Everything must fit on one H100: L is 8 P^2 / 2 bytes (41 GB at P = 1e5), each chunk adds 8 P chunk.
@@ -113,8 +130,8 @@ def cholesky_train_gpu(X, depth=4, sb2=SB2, panel_width=2048, rows=8192):
     rho: a numpy array (P,), rho[a] = L_aa^2 / K(x_a, x_a) (module docstring).
 
     Method: a blocked Cholesky factorization, one panel at a time: factor the panel's top square, solve for the rows
-    below it, subtract their contribution from the later panels. Stops if K_P is not positive definite in float64,
-    or if some rho is at most P EPS, within rounding of 0.
+    below it, subtract their contribution from the later panels. Raises DegenerateEvent (with the event) if K_P is
+    not positive definite in float64, or if some rho is at most P EPS, within rounding of 0.
     """
     L_panels = kernel_panels_gpu(X, depth, sb2, panel_width, rows)  # K_P's panels for now; they become L in place
     # With the panel's b events as block 1 and the later events as block 2, K_P = [[K_11, K_21^T], [K_21, K_22]] and
@@ -127,7 +144,8 @@ def cholesky_train_gpu(X, depth=4, sb2=SB2, panel_width=2048, rows=8192):
         # info < 0: argument -info of the dpotrf call is illegal (a bug in this code). info > 0: a pivot came out
         # <= 0, so K_P is not positive definite once rounding is included; the failed entry is event k0 + info - 1.
         assert info >= 0, f"dpotrf: argument {-info} is illegal"
-        assert info == 0, f"K_P is not positive definite in float64 at event {k * panel_width + info - 1}"
+        if info > 0:
+            raise DegenerateEvent(k * panel_width + info - 1, "K_P is not positive definite in float64")
         if len(panel) > b:  # the last panel has no rows below its square
             # (2) The rows below the square, K_21: from K_21 = L_21 L_11^T, L_21^T = L_11^{-1} K_21^T, a triangular
             #     solve. L_21 is written over K_21.
@@ -145,9 +163,11 @@ def cholesky_train_gpu(X, depth=4, sb2=SB2, panel_width=2048, rows=8192):
     L_aa = cp.concatenate([cp.diagonal(p[: p.shape[1]]) for p in L_panels])
     rho = cp.asnumpy(L_aa**2 / ntk_diag(X, depth, sb2=sb2))
     # L_aa^2 is a sum of a <= P terms, so its rounding error is of order a EPS <= P EPS: a rho below P EPS could be
-    # pure rounding, and the run stops. This floor is preliminary: the measured noise of the smallest rho was larger
-    # (TODO.md, a better uncertainty for rho), so a rho that passes is not necessarily safe.
-    assert rho.min() > len(X) * EPS, f"rho = {rho.min():.1e} at event {rho.argmin()}, within rounding of 0"
+    # pure rounding, and the event is reported as degenerate (DegenerateEvent; save_krr_draws replaces it). This
+    # floor is preliminary: the measured noise of the smallest rho was larger (TODO.md, a better uncertainty for rho),
+    # so a rho that passes is not necessarily safe.
+    if not rho.min() > len(X) * EPS:
+        raise DegenerateEvent(rho.argmin(), f"rho = {rho.min():.1e}, within rounding of 0")
     return L_panels, rho
 
 
@@ -235,7 +255,8 @@ def test_errors_gpu(L_panels, X_train, X_test, P_array, targets, z=None, y_test=
     Output:
     err2: {target: cupy array (len(P_array), n)}, err2[t][j, i] = e^2 of test event i at P' = P_array[j], where, with
         k[a, i] = K(x_a, x_i) and W = L^{-1} k, f_P'(x_i) = sum_{a < P'} W[a, i] z[a]:
-        "thrust": (f_P'(x_i) - y_i)^2;  "K-random": K(x_i, x_i) - sum_{a < P'} W[a, i]^2. Stops if a K-random e^2 < 0.
+        "thrust": (f_P'(x_i) - y_i)^2;  "K-random": K(x_i, x_i) - sum_{a < P'} W[a, i]^2, a K-random e^2 negative by
+        rounding (above -NEGATIVE_TOL K(x_i, x_i)) set to 0. Stops if a K-random e^2 is more negative than that.
 
     Method: W is computed once, for all P' (module docstring); the sums over a < P' for all P' at once are one matrix
     product each, with the 0/1 matrix M that picks the first P' events.
@@ -258,11 +279,15 @@ def test_errors_gpu(L_panels, X_train, X_test, P_array, targets, z=None, y_test=
         out["thrust"] = (f - cp.asarray(y_test, dtype=np.float64)) ** 2
     if "K-random" in targets:
         W *= W  # w_a(x_i)^2, in place
-        err2 = ntk_diag(X_test, depth, sb2=sb2) - M @ W  # K(x_i, x_i) - sum_{a < P'} w_a(x_i)^2, with P' = P_array[j]
-        # a squared distance, so it must not be negative. Each row's smallest e^2 is found on the GPU and tested on
-        # the CPU: (err2 < 0).any(axis=1), a reduction over a true/false cupy array, fails to compile with our CUDA
-        # 12.6, while .min(axis=1) works.
-        negative = cp.asnumpy(err2.min(axis=1)) < 0  # one entry per P'
-        assert not negative.any(), f"e^2_K-random < 0 at P' = {P_array[negative.argmax()]}"
-        out["K-random"] = err2
+        diag = ntk_diag(X_test, depth, sb2=sb2)  # K(x_i, x_i)
+        err2 = diag - M @ W  # K(x_i, x_i) - sum_{a < P'} w_a(x_i)^2, with P' = P_array[j]
+        # a squared distance, so it is not negative, except by rounding once the fit is exact to rounding precision
+        # (rows that span few directions, as the m = 1 Gaussian's: exact beyond a few hundred training events). Then
+        # e^2 is the difference of two nearly equal numbers, and a few rounding errors can make it negative. Such
+        # values, above -NEGATIVE_TOL K(x_i, x_i), are set to 0; a deeper one is a bug and stops. The smallest
+        # e^2 / K(x_i, x_i) is found on the GPU and tested on the CPU: (err2 < 0).any(), a reduction over a
+        # true/false cupy array, fails to compile with our CUDA 12.6, while .min() works.
+        worst = float(cp.asnumpy((err2 / diag).min()))
+        assert worst >= -NEGATIVE_TOL, f"e^2_K-random = {worst:.1e} K(x, x) < 0 beyond rounding"
+        out["K-random"] = cp.maximum(err2, 0.0)
     return {target: out[target] for target in targets}  # in the order of targets

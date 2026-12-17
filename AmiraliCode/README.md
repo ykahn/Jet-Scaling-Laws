@@ -11,7 +11,7 @@ else is what it calls.
 ```
 run_all(key)                                          pipeline.py
 ├─ make_events(key, n_rows)                           seed files of 1e5 Pythia events until the row table is full
-│  └─ generate_seed → gen_Zqq.generate, save         Z → q q̄ with a parton shower; the partons after each emission
+│  └─ generate_seed → gen_Zqq.generate, save         Z → q q̄ with a parton shower; the partons after each emission, up to SNAPSHOT_MAX = 12 partons; alpha_s forced (make_pythia)
 ├─ make_features(key)                                 one feature file per seed file
 │  └─ features_of_seed → EFP_Vvertex_features_generation.efps_chunked → efps → graphs, measure   (V = 3: EFP_3vertex_...)
 │                       Q<nq>: qvectors.qvectors → q_vector_features.qvec_one
@@ -25,7 +25,7 @@ run_all(key)                                          pipeline.py
 │  ├─ spectrum.qt_vector_gpu                          Qᵀ y on the GPU; then K's memory is freed
 │  ├─ spectrum.target_powers (LAPACK stemr, CPU)      p_j = (z_j · Qᵀy)² / n from T's eigenvectors z_j, in index ranges (stemr_cuts)
 │  └─ spectrum.tail_sum                               T(k) = Σ_{j ≥ k} p_j → tails/<target>/; K-random: p_j = λ_j → tails/K-random/
-├─ save_krr_draws(key, p_max, n_draws)                one set of KRR draws
+├─ save_krr_draws(key, p_max, n_draws)                one set of KRR draws; a degenerate training event (krr_gpu.DegenerateEvent) is replaced by a row of the standardization block (replacement_row) at the same position and the draw redone
 │  ├─ draws → keys.draw_slices, standardized_rows     each draw's training and test rows
 │  ├─ read_ahead                                      the next draw read while the GPU works
 │  └─ krr_gpu.krr_gpu(X_train, y_train, X_test, y_test, depth, sb2, targets)
@@ -34,7 +34,8 @@ run_all(key)                                          pipeline.py
 │     ├─ train_labels_gpu → forward_solve_gpu                   z = L⁻¹ y
 │     └─ test_errors_gpu → ntk_gpu, forward_solve_gpu           each test event's e² at every P', both targets
 │        → L(P') per draw → krr/<target>/L4_P<p_max>_NT<n_test>_gpu.npz
-└─ plots.ntk_r_krr.save_all(key)                     the figures and the exponent tables → plots/{pdf,png}/NTK-r-KRR/<ev>/…
+├─ plots.ntk_r_krr.save_all(key)                     the figures and the exponent tables → plots/{pdf,png}/NTK-r-KRR/<ev>/…
+└─ remove_features(key)                              the clean step (not in STEPS): deletes the key's features once every spectrum, tail and KRR file exists
 
 post_processing.py, beside it: load_spectra, spectrum_mean, richardson_*, the plain fits fit_alpha, fit_r, fit_gamma (exponent
 and intercept of one curve), the exponents of the mean curve with their two uncertainties alpha_with_uncertainties,
@@ -86,7 +87,7 @@ the default), `norm1_sb0`, `normsqrtn0_sb0.1`. With `normalize` "1" or "sqrt_n0"
 scaled to that norm (`keys.normalize_rows`) before the kernel sees it.
 
 ```
-events/<ev>/seed<k>.npz                        the Pythia events, every snapshot
+events/<ev>/seed<k>.npz                        the Pythia events: the final state, and the snapshots with at most SNAPSHOT_MAX = 12 partons
 features/<ev>/M3/efpV3D20/seed<k>.npy          (events at M, 337) for efpV3D20
 targets/<ev>/M3/thrust/seed<k>.npy             (events at M,)
 spectra/<ev>/M3/efpV3D20/std_sb0.1/L4_N<n>_s<s>.npy    all n eigenvalues of K / n of sample s with n events, largest first
@@ -102,11 +103,15 @@ by its half of N/2); the KRR draws (for each (p_max, n_draws) in KRR_DRAWS, n_dr
 KRR_N_TEST test rows). Not every Pythia event reaches M particles (99.3% do at M = 3, 87.6% at M = 7), so
 `make_events` generates seed files until the table is full.
 
-On Rorqual the large folders (events, features, targets) are links into `/scratch/amira7/AmiraliCode/` (purged after
-60 days unused); spectra, tails, krr and logs stay in `/project`.
+On the clusters (Rorqual, Fir, Nibi) the large folders (events, features, targets) are links into
+`/scratch/amira7/AmiraliCode/` (purged after 60 days unused); spectra, tails, krr and logs stay in `/project`.
+A shower key (`--M shower`) uses the final states with at least `pipeline.SHOWER_MIN_M` = 3 partons: a shower without
+an emission is the same point for every event, and repeated rows make the kernel matrix singular. `TimeShower:alphaSvalue`
+is set with Pythia's `forceParm` (`gen_Zqq.make_pythia`): Pythia's own range, 0.06 to 0.25, is a guard on its tune.
 
 A KRR draws file holds `P_array` (the checkpoints), `L_thrust` and `L_K-random` (shape (n_draws, len(P_array))),
-`seconds`, `p_max`, `n_test`, `n_draws`, `depth`, `sb2`, `normalize`. `krr_gpu` itself returns `P_array`, `P_array_coarse`, `rho`,
+`seconds`, `replaced` (the degenerate training events each draw replaced), `p_max`, `n_test`, `n_draws`, `depth`, `sb2`,
+`normalize`. `krr_gpu` itself returns `P_array`, `P_array_coarse`, `rho`,
 `L_<target>`, `SEM_L_<target>` and, with `skip_e2=False`, `e2_<target>`.
 
 ## Symbols

@@ -27,7 +27,7 @@ PROCESSES = ("Zqq", "uniform")
 COLOUR = {3: style.BLUE, 4: style.ORANGE, 5: style.GREEN, "shower": "#8e44ad"}
 PROCESS_NAME = {"Zqq": r"$Z \to q\bar q$", "uniform": "uniform"}
 LINE = {"Zqq": dict(ls="-", mfc=None), "uniform": dict(ls="--", mfc="white")}  # filled markers for Z, open for uniform
-MARKER = {3: "o", 4: "s", 5: "^", "shower": "D"}
+MARKER = {3: "o", 4: "o", 5: "o", "shower": "o"}  # M is told by colour alone (Amir, 2026-12-15); the process by the line style and the marker fill
 
 
 def key(process, M, V, D):
