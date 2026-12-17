@@ -4,7 +4,7 @@
 # each step waiting for the one before to end well (afterok), so a failed step stops the chain and leaves the key's
 # features for a rerun. Example:
 #   ./run_key.sh --no-events --features-tasks 32 --features-time 2:00:00 -- --process Zqq --ecm 91.188 --alpha-s 0.1365 \
-#       --alpha-s-running --massless --M 4 --features efpV3D20 --target thrust --depth 4 --normalize none --sb2 0.1
+#       --alpha-s-running --massless --M 4 --features efpV3D20 --depth 4 --normalize none --sb2 0.1
 # Options (defaults in brackets); a time is h:mm:ss, a memory is Slurm's (32G):
 #   --no-events                the event set is complete already: the chain starts at the features
 #   --events-only              submit the events job alone (an event set shared by several keys; their chains then
@@ -16,8 +16,10 @@
 #   --features-tasks N [16]  --features-time T [1:00:00]  --features-mem M [8G]
 #   --spectra-time T [1:30:00]  --spectra-mem M [32G]  --spectra-array A [0-9]  (the tasks: 3,7 to redo two)
 #   --krr-time T [3:00:00]  --krr-mem M [32G]
-#   --cpus N [8]               cores of each GPU job (K-random only needs 1; 16 with the labelled target's dstemr)
-#   --targets "T ..." [K-random]   the targets of the tails and the KRR losses
+#   --cpus N [8]               cores of each GPU job (K-random only needs 1; 16 with a labelled target's dstemr)
+#   --targets "T ..." [K-random]   the targets of the run, any of thrust, C-parameter and K-random ("thrust C-parameter
+#                              K-random" for all three): the labels of the labelled ones, and the tails and the KRR
+#                              losses of each
 #   --tag NAME                 appended to the job names (the log files are named after them)
 #   --sbatch "OPTS"            extra sbatch options for every job of the chain (--exclude=fc10611, ...)
 # Prints one line: events=<ID or -> features=<ID> spectra=<ID> krr=<ID> clean=<ID> (events=<ID> alone with --events-only).

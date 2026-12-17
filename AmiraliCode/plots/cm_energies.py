@@ -45,7 +45,7 @@ def key(process, ecm, alpha_s, running):
     """The shower key of the process at sqrt(s) = ecm with alpha_s fixed (running = False) or running."""
     # ecm as a float: pipeline.py parses --ecm as one, so the data folders read E151.0, not E151 (keys.event_name)
     return dict(process=process, ecm=float(ecm), alpha_s=alpha_s, alpha_s_running=running, massless=True, M="shower",
-                features="efpV3D20", target="none", depth=4, normalize="none", sb2=0.1, gauss=None)
+                features="efpV3D20", depth=4, normalize="none", sb2=0.1, gauss=None)
 
 
 def energy_label(ecm):

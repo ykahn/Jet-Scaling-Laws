@@ -5,11 +5,12 @@ K_P' is their NTK matrix (ntk_gpu.py) and k_P'(x)_a = K(x_a, x). With the Choles
 training events, L's top-left P' x P' block is the Cholesky factor of K_P', so one factorization serves every P':
 with W = L^{-1} k(x) and z = L^{-1} y, f_P'(x) = sum_{a < P'} W_a(x) z_a.
 
-A test event x_i has, at each P', a squared error for each target (keys.py): for the labelled target
-e^2 = (f_P'(x_i) - y_i)^2; for the K-random target (random functions f with <f(x) f(x')> = K(x, x'), averaged over
-them) e^2 = K(x_i, x_i) - sum_{a < P'} W_a(x_i)^2, the squared distance from x_i's kernel feature vector to the span
-of the first P' training events' vectors. The loss L(P') is the mean of e^2 over the test events, and its SEM over
-them is the standard error of that mean. (L names both the Cholesky factor and the loss; the context says which.)
+A test event x_i has, at each P', a squared error for each target (keys.py): for a labelled target (thrust,
+C-parameter) e^2 = (f_P'(x_i) - y_i)^2, with f fitted to that target's labels; for the K-random target (random functions
+f with <f(x) f(x')> = K(x, x'), averaged over them) e^2 = K(x_i, x_i) - sum_{a < P'} W_a(x_i)^2, the squared distance
+from x_i's kernel feature vector to the span of the first P' training events' vectors. The loss L(P') is the mean of e^2
+over the test events, and its SEM over them is the standard error of that mean. (L names both the Cholesky factor and
+the loss; the context says which.)
 
 rho_a = L_aa^2 / K(x_a, x_a) is how much training event a adds to the events before it: sin^2 of the angle between
 its kernel feature vector and their span, 1 for a new direction, 0 for a repeat. The features are read standardized
@@ -41,17 +42,19 @@ class DegenerateEvent(AssertionError):
         super().__init__(f"{why}: training event {self.event}")
 
 
-def krr_gpu(X_train, y_train, X_test, y_test, depth=4, sb2=SB2, targets=("thrust", "K-random"), panel_width=2048,
+def krr_gpu(X_train, Y_train, X_test, Y_test, depth=4, sb2=SB2, targets=("thrust", "K-random"), panel_width=2048,
             chunk=10_000, skip_e2=True):
     """One KRR run: the loss L(P') of each target at the checkpoints P' up to P, and its SEM over the test events.
 
     Inputs:
     X_train: the P training events, standardized, one per row: a numpy array (P, n0); the fit at P' uses the first P'.
-    y_train: their centred labels, (P,); None if "thrust" is not among the targets.
+    Y_train: their centred labels, a dict target -> (P,), one entry per labelled target among `targets` (more entries
+        are ignored); {} or None if there is none.
     X_test: the n test events, the same way, (n, n0); none may also be a training event.
-    y_test: their centred labels, (n,); None likewise.
+    Y_test: their centred labels, a dict target -> (n,), likewise.
     depth, sb2: the number of hidden layers and the bias variance (ntk_gpu).
-    targets: "thrust" (the labelled target) and/or "K-random" (KRR_TARGETS in keys.py).
+    targets: any of the labelled targets (thrust, C-parameter: the keys of Y_train) and "K-random" (KRR_TARGETS in
+        keys.py), all from the one Cholesky factorization.
     panel_width: the columns per panel of the Cholesky factor (kernel_panels_gpu); memory and speed, not results.
     chunk: the test events whose errors are computed at once; memory, not results.
     skip_e2: True leaves out each test event's e^2 ("e2_<target>"), which only resampling the test events needs.
@@ -67,11 +70,14 @@ def krr_gpu(X_train, y_train, X_test, y_test, depth=4, sb2=SB2, targets=("thrust
     Method: cholesky_train_gpu, train_labels_gpu, then test_errors_gpu on the test events a chunk at a time, summed
     on the GPU. Everything must fit on one H100: L is 8 P^2 / 2 bytes (41 GB at P = 1e5), each chunk adds 8 P chunk.
     """
-    # copied to the GPU, which computes the kernel; y_train and y_test stay numpy arrays (the functions below copy
-    # them over)
+    labelled = [t for t in targets if t != "K-random"]  # the targets with labels, each fitted to its own
+    assert all(t in (Y_train or {}) and t in (Y_test or {}) for t in labelled), f"labels missing for {labelled}"
+    # copied to the GPU, which computes the kernel; the labels stay numpy arrays (the functions below copy them over)
     X_train, X_test = cp.asarray(X_train, dtype=np.float64), cp.asarray(X_test, dtype=np.float64)
     L_panels, rho = cholesky_train_gpu(X_train, depth, sb2, panel_width)
-    z = train_labels_gpu(L_panels, y_train, panel_width) if "thrust" in targets else None
+    # Z = L^{-1} Y, one column per labelled target, and y_test, the test labels in the same columns
+    Z = train_labels_gpu(L_panels, np.column_stack([Y_train[t] for t in labelled]), panel_width) if labelled else None
+    y_test = np.column_stack([Y_test[t] for t in labelled]) if labelled else None
     # From here on: the test events, a chunk at a time, for the targets.
     n = len(X_test)
     P_array = checkpoints(len(X_train))
@@ -88,7 +94,7 @@ def krr_gpu(X_train, y_train, X_test, y_test, depth=4, sb2=SB2, targets=("thrust
     for i in range(0, n, chunk):
         c = slice(i, i + chunk)  # this chunk: the test events i, ..., i + chunk - 1 (fewer in the last chunk)
         # err2[target][j, m] = e^2 of the chunk's m-th test event at P' = P_array[j], a cupy array per target
-        err2 = test_errors_gpu(L_panels, X_train, X_test[c], P_array, targets, z, None if y_test is None else y_test[c],
+        err2 = test_errors_gpu(L_panels, X_train, X_test[c], P_array, targets, Z, None if y_test is None else y_test[c],
                                depth, sb2, panel_width)
         for target in targets:
             sum1[target] += err2[target].sum(axis=1)
@@ -200,16 +206,18 @@ def potrf_gpu(A):
 
 
 def train_labels_gpu(L_panels, y_train, panel_width=2048):
-    """z = L^{-1} y_train, the factor of the fit that depends on the labels: a float64 cupy array (P,).
+    """z = L^{-1} y_train, the factor of the fit that depends on the labels: a float64 cupy array of y_train's shape,
+    (P,), or (P, m) for m targets' labels, one per column.
 
     Inputs:
     L_panels: the Cholesky factor L of K_P (cholesky_train_gpu).
-    y_train: the P centred training labels, in the order of the events given to cholesky_train_gpu: a numpy array.
+    y_train: the P centred training labels, in the order of the events given to cholesky_train_gpu: a numpy array (P,),
+        or (P, m), one target's labels per column.
     panel_width: the value given to cholesky_train_gpu.
     """
-    z = cp.asarray(y_train, dtype=np.float64).reshape(-1, 1)  # one right-hand side, as a column
+    z = cp.asarray(y_train, dtype=np.float64).reshape(len(y_train), -1)  # the right-hand sides, one per column
     # .copy(): forward_solve_gpu writes over its input, which must not be y_train itself if it is a cupy array
-    return forward_solve_gpu(L_panels, z.copy(), panel_width)[:, 0]
+    return forward_solve_gpu(L_panels, z.copy(), panel_width).reshape(np.shape(y_train))
 
 
 def forward_solve_gpu(L_panels, B, panel_width=2048):
@@ -246,22 +254,28 @@ def test_errors_gpu(L_panels, X_train, X_test, P_array, targets, z=None, y_test=
     X_train: the P training events given to cholesky_train_gpu, in the same order (cupy, standardized).
     X_test: the n test events (cupy, standardized); none may also be a training event.
     P_array: the training sizes P', increasing, at most P (checkpoints); the fit at P' uses the first P' events.
-    targets: a tuple of "thrust" and/or "K-random" (keys.py).
-    z: train_labels_gpu's z = L^{-1} y_train; "thrust" only.
-    y_test: the n centred test labels (numpy); "thrust" only.
+    targets: a tuple of target names (keys.py): the labelled ones (thrust, C-parameter), in the order of the columns of
+        z and y_test, and/or "K-random".
+    z: train_labels_gpu's z = L^{-1} y_train, (P, m), column j for the j-th labelled target of `targets`; None if
+        there is none.
+    y_test: the n centred test labels (numpy), (n, m), the same columns; None likewise.
     depth, sb2, panel_width: as given to cholesky_train_gpu.
     rows: training events per block of k; sets memory, not results.
 
     Output:
     err2: {target: cupy array (len(P_array), n)}, err2[t][j, i] = e^2 of test event i at P' = P_array[j], where, with
-        k[a, i] = K(x_a, x_i) and W = L^{-1} k, f_P'(x_i) = sum_{a < P'} W[a, i] z[a]:
-        "thrust": (f_P'(x_i) - y_i)^2;  "K-random": K(x_i, x_i) - sum_{a < P'} W[a, i]^2, a K-random e^2 negative by
-        rounding (above -NEGATIVE_TOL K(x_i, x_i)) set to 0. Stops if a K-random e^2 is more negative than that.
+        k[a, i] = K(x_a, x_i) and W = L^{-1} k, f_P'(x_i) = sum_{a < P'} W[a, i] z[a, j] for the j-th labelled target:
+        a labelled target: (f_P'(x_i) - y_i)^2;  "K-random": K(x_i, x_i) - sum_{a < P'} W[a, i]^2, a K-random e^2
+        negative by rounding (above -NEGATIVE_TOL K(x_i, x_i)) set to 0. Stops if a K-random e^2 is more negative than
+        that.
 
     Method: W is computed once, for all P' (module docstring); the sums over a < P' for all P' at once are one matrix
     product each, with the 0/1 matrix M that picks the first P' events.
     """
-    assert all(target in ("thrust", "K-random") for target in targets), targets
+    labelled = [t for t in targets if t != "K-random"]  # the labelled targets, in the order of z's columns
+    assert len(set(targets)) == len(targets), targets
+    assert (z is None) == (not labelled), "z must be given exactly when a labelled target is asked for"
+    assert z is None or z.shape[1] == len(labelled) == y_test.shape[1], "z, y_test and the labelled targets differ"
     P, n = len(X_train), len(X_test)
     # k, shape (P, n), computed `rows` training events at a time, since ntk_gpu's intermediate arrays take about 3
     # times the block. Assumed: no event is in both sets, so ntk_gpu's offset (for an event paired with itself) is
@@ -273,10 +287,10 @@ def test_errors_gpu(L_panels, X_train, X_test, P_array, targets, z=None, y_test=
     # M[j, a] = 1 if training event a is among the first P' = P_array[j] events (a < P'), else 0
     M = (cp.arange(P) < cp.asarray(P_array)[:, None]).astype(np.float64)
     out = {}  # the output err2, one array per target
-    # thrust must come first: the K-random part squares W in place
-    if "thrust" in targets:
-        f = (M * z) @ W  # f[j, i] = sum_{a < P'} z_a w_a(x_i) = f_P'(x_i), with P' = P_array[j]
-        out["thrust"] = (f - cp.asarray(y_test, dtype=np.float64)) ** 2
+    # the labelled targets must come first: the K-random part squares W in place
+    for j, target in enumerate(labelled):
+        f = (M * z[:, j]) @ W  # f[l, i] = sum_{a < P'} z_aj w_a(x_i) = f_P'(x_i), with P' = P_array[l]
+        out[target] = (f - cp.asarray(y_test[:, j], dtype=np.float64)) ** 2
     if "K-random" in targets:
         W *= W  # w_a(x_i)^2, in place
         diag = ntk_diag(X_test, depth, sb2=sb2)  # K(x_i, x_i)

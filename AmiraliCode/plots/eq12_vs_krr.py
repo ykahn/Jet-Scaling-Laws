@@ -25,7 +25,7 @@ from eq12 import (error_samples, extrapolated_error_samples, raw_mode, richardso
                   richardson_trusted_mode, trusted_cut, trusted_ends)
 from keys import NTK_SAMPLES, event_name  # noqa: E402
 from plots import style  # noqa: E402
-from plots.ntk_r_krr import (NAMED, N_DEFAULT, _band, _legend, key_folder, krr_name, krr_targets,  # noqa: E402
+from plots.ntk_r_krr import (NAMED, N_DEFAULT, _band, _legend, key_folder, krr_targets,  # noqa: E402
                              setting)
 from post_processing import KRR_final_loss_fn, load_tails, sem_over_rows  # noqa: E402
 
@@ -74,7 +74,7 @@ def plot(key, target, N=N_DEFAULT, mode=raw_mode, ax=None):
     """The Eq. (12) figure of one target (module docstring).
 
     Inputs:
-    target: the key's labelled target, or "K-random".
+    target: a labelled target (thrust, C-parameter) or "K-random".
     N: the sample size the tail and Eq. (12) come from (one of NTK_SIZES).
     mode: eq12's mode, the (lam, tail) of a sample that stand in for the whole spectrum and tail (eq12.raw_mode).
     ax: the Axes to draw on; made here if None.
@@ -103,7 +103,7 @@ def plot(key, target, N=N_DEFAULT, mode=raw_mode, ax=None):
     ax.set_ylim(bottom=floor)
     ax.set_xlabel("mode $k$ (tail) or training size $P$ (KRR, Eq. (12))")
     ax.set_ylabel("target's units squared")
-    _legend(ax, handles, labels, setting(key, N) + f"\n{krr_name(key, target)}; Eq. (12) from {mode_words(key, N, target, mode, n)}", "lower left")
+    _legend(ax, handles, labels, setting(key, N) + f"\n{target}; Eq. (12) from {mode_words(key, N, target, mode, n)}", "lower left")
     return ax.figure
 
 
@@ -137,7 +137,7 @@ def plot_modes(key, target, N=N_DEFAULT, modes=(raw_mode, richardson_mode, richa
     ax.set_xlabel("training size $P$")
     ax.set_ylabel("test loss")
     ax.set_title("Eq. (12) from\n" + "\n".join(words), fontsize=7)  # the modes' words are too wide for the legend
-    _legend(ax, handles, labels, setting(key, N) + f"\n{krr_name(key, target)}", "lower left")
+    _legend(ax, handles, labels, setting(key, N) + f"\n{target}", "lower left")
     return ax.figure
 
 

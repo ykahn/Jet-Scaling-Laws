@@ -120,7 +120,7 @@ def raw_mode(key, N, target, s):
 
     Inputs:
     N: the sample size (one of NTK_SIZES).
-    target: the key's labelled target, or "K-random".
+    target: a labelled target (thrust, C-parameter) or "K-random".
     s: the sample, 0 <= s < NTK_SAMPLES.
 
     Output: (lam, tail), two arrays (N,), as `error` takes them.

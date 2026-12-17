@@ -1,10 +1,12 @@
 # AmiraliCode
 
 NTK spectra and kernel-regression learning curves of jet events. One function does everything for one event type:
-`run_all(key)` in `pipeline.py`, with `key` a dict of the physics choices (`keys.py`): the process, energy, alpha_s
-and quark masses of the Pythia events, M, the feature set, the labelled target, the network's depth, whether the
-standardized feature vectors are normalized (`normalize`: none, 1 or sqrt(n0)) and its bias variance (`sb2`). Everything
-else is what it calls.
+`run_all(key, targets=...)` in `pipeline.py`, with `key` a dict of the physics choices (`keys.py`): the process, energy,
+alpha_s and quark masses of the Pythia events, M, the feature set, the network's depth, whether the standardized
+feature vectors are normalized (`normalize`: none, 1 or sqrt(n0)) and its bias variance (`sb2`). The targets are not
+part of the key: a run computes any of thrust, C-parameter (labelled targets, `targets.py`) and K-random (`--targets`;
+thrust and K-random by default), all of them from one eigensolve per sample and one Cholesky factorization per KRR
+draw, each into its own folder. Everything else is what it calls.
 
 ## The call tree
 
@@ -15,27 +17,27 @@ run_all(key)                                          pipeline.py
 ├─ make_features(key)                                 one feature file per seed file
 │  └─ features_of_seed → EFP_Vvertex_features_generation.efps_chunked → efps → graphs, measure   (V = 3: EFP_3vertex_...)
 │                       Q<nq>: qvectors.qvectors → q_vector_features.qvec_one
-├─ make_targets(key)                                  one label file per seed file
-│  └─ target_of_seed → targets.TARGETS[target]        thrust
+├─ make_targets(key, labelled)                        one label file per seed file and labelled target
+│  └─ targets_of_seed → targets.TARGETS[target]       thrust, c_parameter → targets/<target>/
 ├─ save_spectra(key, N, s)                            the sample and its half, standardized (keys.standardized_rows)
 │  ├─ spectrum.reduce_gpu(X)                          one dense reduction per matrix
 │  │  ├─ ntk_gpu.kernel_full_gpu → ntk_gpu            K(x_i, x_j) on the GPU: K's lower triangle, n × n in memory
 │  │  └─ spectrum.sytrd_gpu                           K = Q T Qᵀ, T tridiagonal (cuSOLVER); Q's reflectors stay in K's memory
 │  ├─ spectrum.all_eigenvalues (LAPACK sterf, CPU)    all n eigenvalues of K, divided by n (λ_k) → spectra/L4_N<n>_s<s>.npy
-│  ├─ spectrum.qt_vector_gpu                          Qᵀ y on the GPU; then K's memory is freed
-│  ├─ spectrum.target_powers (LAPACK stemr, CPU)      p_j = (z_j · Qᵀy)² / n from T's eigenvectors z_j, in index ranges (stemr_cuts)
+│  ├─ spectrum.qt_vector_gpu                          Qᵀ Y on the GPU, one labelled target per column of Y; then K's memory is freed
+│  ├─ spectrum.target_powers (LAPACK stemr, CPU)      p_j = (z_j · Qᵀy)² / n from T's eigenvectors z_j, in index ranges (stemr_cuts), every column at once
 │  └─ spectrum.tail_sum                               T(k) = Σ_{j ≥ k} p_j → tails/<target>/; K-random: p_j = λ_j → tails/K-random/
 ├─ save_krr_draws(key, p_max, n_draws)                one set of KRR draws; a degenerate training event (krr_gpu.DegenerateEvent) is replaced by a row of the standardization block (replacement_row) at the same position and the draw redone
 │  ├─ draws → keys.draw_slices, standardized_rows     each draw's training and test rows
 │  ├─ read_ahead                                      the next draw read while the GPU works
-│  └─ krr_gpu.krr_gpu(X_train, y_train, X_test, y_test, depth, sb2, targets)
+│  └─ krr_gpu.krr_gpu(X_train, Y_train, X_test, Y_test, depth, sb2, targets)   Y: one label array per labelled target
 │     ├─ checkpoints                                  the P' grid, 60 per decade
 │     ├─ cholesky_train_gpu → kernel_panels_gpu, potrf_gpu      K_P = L Lᵀ in panels; rho
-│     ├─ train_labels_gpu → forward_solve_gpu                   z = L⁻¹ y
-│     └─ test_errors_gpu → ntk_gpu, forward_solve_gpu           each test event's e² at every P', both targets
-│        → L(P') per draw → krr/<target>/L4_P<p_max>_NT<n_test>_gpu.npz
+│     ├─ train_labels_gpu → forward_solve_gpu                   Z = L⁻¹ Y, one column per labelled target
+│     └─ test_errors_gpu → ntk_gpu, forward_solve_gpu           each test event's e² at every P', every target
+│        → L(P') per draw → krr/<target>/L4_P<p_max>_NT<n_test>_gpu.npz (keys.krr_file), one file per target
 ├─ plots.ntk_r_krr.save_all(key)                     the figures and the exponent tables → plots/{pdf,png}/NTK-r-KRR/<ev>/…
-└─ remove_features(key)                              the clean step (not in STEPS): deletes the key's features once every spectrum, tail and KRR file exists
+└─ remove_features(key, targets)                     the clean step (not in STEPS): deletes the key's features once every spectrum file, and every tail and KRR file of the targets, exists
 
 post_processing.py, beside it: load_spectra, spectrum_mean, richardson_*, the plain fits fit_alpha, fit_r, fit_gamma (exponent
 and intercept of one curve), the exponents of the mean curve with their two uncertainties alpha_with_uncertainties,
@@ -60,26 +62,28 @@ KRR_final_loss_fn (L(P') and its SEM over the draws).
 | `EFP_Vvertex_features_generation.py` | the EFPs of multigraphs with at most V vertices and D edges, optionally without the graphs that cannot be M-coloured; V = 3 is passed to `EFP_3vertex_features_generation.py` |
 | `qvectors.py` | the feature set `Q<nq>` (any nq): `qvectors`, the Q-vectors of a set of M-particle events, the columns that are 0 for every M-particle event dropped (`first_column`) |
 | `q_vector_features.py` | Steven's `qvec_one` (the Q-vector of one event: nq quantiles of the energy-weighted distribution of the angles between its particles) and `qvec` (several events), taken from `StevensCode/Make_Features.ipynb` |
-| `targets.py` | the labelled targets: `thrust`, `TARGETS` |
+| `targets.py` | the labelled targets: `thrust`, `c_parameter` (Eq. (10) of arXiv:1411.6633, for massive partons), `TARGETS` |
+| `split_krr_layout.py` | splits the KRR files of the layout before 2026-12-16 (every target in one file, in the folder of the key's old `target` field) into one file per target (`--yes` to act; a dry run without it) |
 | `ETC/LEGACY_ntk_cpu.py`, `ETC/LEGACY_krr_cpu.py` | the CPU NTK, spectrum and KRR on the old event layout; nothing live imports them (`ntk_gpu` = `ntk` bit for bit; the GPU KRR = the CPU KRR to rounding) |
 | `ETC/LEGACY_spectrum_krylov.py` | the block-Krylov top-N/30 spectrum, the CPU full spectrum and the tails from eigenvectors, with their pipeline steps, as they ran until 2026-12-12; a record, not imported by anything |
 | `jobs/` | the sbatch files (`events`, `features`, `spectra`, `krr`, `clean`), the key they pass (`key.sh`), the environments of each cluster (`<cluster>_env.sh`, `<cluster>_gpu_env.sh`), and `run_key.sh`, which submits one key's whole chain |
 | `ETC/` | the LEGACY files and the experiments as they were run (SEM_Experimentation, Richardson_Exploration, the whitened-ridge notebooks, the old spectrum-plot notebook `NTK_spectrum_plots.ipynb`). Records: their imports point at the old layout, and they do not run as they are |
 | `plots/ntk_r_krr.py` | the figures of a key: the departure figure (k* and the trusted ranges), then one panel each: the NTK spectrum (with and without its fit) and a(k), up to their trusted ranges, and the two side by side, the r plot and r(k) per target, the KRR learning curve and γ(P'), the local exponents of the three laws on one axis, the two uncertainties of each local exponent; the exponent tables; `save_all` |
 | `plots/style.py` | the figures' look: printed size, colours, the banded legend handle; `save` (a figure to `pdf/`, `png/` and `by-plot-type/`) |
-| `plots/pdf/`, `plots/png/` | the saved figures, the exponent tables among them (one tree of PDFs, the same tree of PNGs): `NTK-r-KRR/<event name>/M<M>_<features>_<kernel>_<target>_L<depth>/{NTK, r/<target>, KRR, exponents, misc}/` |
+| `plots/pdf/`, `plots/png/` | the saved figures, the exponent tables among them (one tree of PDFs, the same tree of PNGs): `NTK-r-KRR/<event name>/M<M>_<features>_<kernel>_L<depth>/{NTK, r/<target>, KRR, exponents, misc}/` |
 | `plots/by-plot-type/` | the same PNGs, one folder per plot type (`ntk-spectrum/`, `ntk-departure-4-panels/`, `r-plot-thrust/`, …; `PLOT_TYPES` in `plots/ntk_r_krr.py`), each file named `<event name>__<key folder>.png`, to compare one figure across keys |
 | `plots/<narrative>/` | a narrative's own figures, .pdf and .png side by side, outside the folders above: `plots/GaussianAndCov/<event name>/<key>/` (`plots/ntk_vs_gaussians.py`) |
 | `notebooks/NTK-r-KRR.ipynb` | the same figures for a list of keys, with fit windows chosen live, and a table of the exponents |
 
 A job: `python pipeline.py --steps spectra --process Zqq --ecm 91.188 --alpha-s 0.1365 --alpha-s-running --massive --M 3
---features efpV3D20 --target thrust --depth 4 --normalize none --sb2 0.1`. A CPU job never imports cupy, and a GPU job never imports Pythia: the GPU modules and
+--features efpV3D20 --depth 4 --normalize none --sb2 0.1 --targets thrust C-parameter K-random`. A CPU job never imports cupy, and a GPU job never imports Pythia: the GPU modules and
 Pythia are imported inside the steps that need them.
 
 ## The data
 
 `data/<stage>/<event name>/M<M>/<features>/<kernel>/<target>/…`: each stage's folder is named by the key fields it
-depends on (`Mshower` for the showers' final states, which have no labelled target: `--M shower --target none`). The event name is `Zqq_E91.188_as0.1365running_massive` (process, ecm, alpha_s and whether it runs,
+depends on, and by the target for the stages that depend on one (`Mshower` for the showers' final states, which have no
+labelled target: `--M shower --targets K-random`). The event name is `Zqq_E91.188_as0.1365running_massive` (process, ecm, alpha_s and whether it runs,
 massless or massive quarks). With massless quarks the EFPs of graphs that cannot be coloured with M colours vanish and
 are dropped from the features; with Pythia's masses they are kept (`drop_noncolourable` in the EFP code). The kernel
 name (`keys.kernel_name`) is the normalization and the bias variance: `std_sb0.1` (standardized only, σ_b² = 0.1,
@@ -89,13 +93,13 @@ scaled to that norm (`keys.normalize_rows`) before the kernel sees it.
 ```
 events/<ev>/seed<k>.npz                        the Pythia events: the final state, and the snapshots with at most SNAPSHOT_MAX = 12 partons
 features/<ev>/M3/efpV3D20/seed<k>.npy          (events at M, 337) for efpV3D20
-targets/<ev>/M3/thrust/seed<k>.npy             (events at M,)
+targets/<ev>/M3/thrust/seed<k>.npy, C-parameter/…   (events at M,)
 spectra/<ev>/M3/efpV3D20/std_sb0.1/L4_N<n>_s<s>.npy    all n eigenvalues of K / n of sample s with n events, largest first
-tails/<ev>/M3/efpV3D20/std_sb0.1/thrust/…, K-random/…  T(1), …, T(n)
-krr/<ev>/M3/efpV3D20/std_sb0.1/thrust/L4_P<p_max>_NT<n_test>_gpu.npz
+tails/<ev>/M3/efpV3D20/std_sb0.1/thrust/…, C-parameter/…, K-random/…  T(1), …, T(n)
+krr/<ev>/M3/efpV3D20/std_sb0.1/thrust/L4_P<p_max>_NT<n_test>_gpu.npz, C-parameter/…, K-random/…
 ```
 
-The figures: `plots/pdf/NTK-r-KRR/<ev>/M3_efpV3D20_std_sb0.1_thrust_L4/` (the PNGs under `plots/png/`) with `NTK/{departure,spectrum,local_alpha,spectrum_and_local_alpha,spectrum_fit,alpha_r_table}`, `r/<target>/{r_plot,r_local}`, `KRR/{krr,local_gamma}`, `exponents/{local_exponents,summary_table}` and `misc/uncertainties`.
+The figures: `plots/pdf/NTK-r-KRR/<ev>/M3_efpV3D20_std_sb0.1_L4/` (the PNGs under `plots/png/`) with `NTK/{departure,spectrum,local_alpha,spectrum_and_local_alpha,spectrum_fit,alpha_r_table}`, `r/<target>/{r_plot,r_local}`, `KRR/{krr,local_gamma}`, `exponents/{local_exponents,summary_table}` and `misc/uncertainties`.
 
 The row table (`keys.py`): row i is the i-th M-particle event over the seed files in seed order. Blocks, in order:
 the N_STD standardization rows; the NTK samples (for each N in NTK_SIZES, NTK_SAMPLES samples of N rows, each followed
@@ -109,9 +113,10 @@ A shower key (`--M shower`) uses the final states with at least `pipeline.SHOWER
 an emission is the same point for every event, and repeated rows make the kernel matrix singular. `TimeShower:alphaSvalue`
 is set with Pythia's `forceParm` (`gen_Zqq.make_pythia`): Pythia's own range, 0.06 to 0.25, is a guard on its tune.
 
-A KRR draws file holds `P_array` (the checkpoints), `L_thrust` and `L_K-random` (shape (n_draws, len(P_array))),
-`seconds`, `replaced` (the degenerate training events each draw replaced), `p_max`, `n_test`, `n_draws`, `depth`, `sb2`,
-`normalize`. `krr_gpu` itself returns `P_array`, `P_array_coarse`, `rho`,
+A KRR draws file, `krr/…/<target>/L4_P<p_max>_NT<n_test>_gpu.npz`, holds `L_<target>` (shape (n_draws,
+len(P_array))), `P_array` (the checkpoints), `seconds`, `replaced` (the degenerate training events each draw replaced),
+`p_max`, `n_test`, `n_draws`, `depth`, `sb2`, `normalize`. Until 2026-12-16 one file held every target, `L_thrust` and
+`L_K-random`, in the folder of the key's `target` field (`thrust` or `none`); `split_krr_layout.py` splits those. `krr_gpu` itself returns `P_array`, `P_array_coarse`, `rho`,
 `L_<target>`, `SEM_L_<target>` and, with `skip_e2=False`, `e2_<target>`.
 
 ## Symbols

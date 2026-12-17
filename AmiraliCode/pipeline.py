@@ -6,10 +6,13 @@ GPU modules (spectrum.py, krr_gpu.py) and Pythia are imported inside the steps t
 imports cupy and a GPU job never imports pythia8mc.
 
 Command line (jobs/*.sbatch): python pipeline.py --steps spectra --process Zqq --ecm 91.188 --alpha-s 0.1365
---alpha-s-running --massless --M 3 --features efpV3D20 --target thrust --depth 4 --normalize none --sb2 0.1
-[--gauss m|full] [--targets K-random] [--workers 64] [--part i n]; the spectra step makes the spectra and the tails.
---targets says which targets the tails and the KRR losses are computed for (KRR_TARGETS; both by default); the runs
-from 2026-12-13 on ask for K-random only (jobs/key.sh).
+--alpha-s-running --massless --M 3 --features efpV3D20 --depth 4 --normalize none --sb2 0.1 [--gauss m|full]
+[--targets thrust C-parameter K-random] [--workers 64] [--part i n]; the spectra step makes the spectra and the tails.
+--targets names the targets of the run, any of KRR_TARGETS (DEFAULT_TARGETS, thrust and K-random, if absent): the
+targets step makes the labels of the labelled ones, and the spectra and krr steps the tails and the KRR losses of each,
+all of them from one eigensolve per sample and one Cholesky factorization per draw. Each target's files go into its
+own folder (keys.paths); a file that exists is never rewritten. The runs from 2026-12-13 on ask for K-random only
+(jobs/key.sh).
 """
 
 import re
@@ -20,9 +23,9 @@ from pathlib import Path
 
 import numpy as np
 
-from keys import (EVENTS_PER_SEED, KRR_DRAWS, KRR_N_TEST, KRR_TARGETS, N_STD, NTK_SAMPLES, NTK_SIZES, STEPS, draw_slices,
-                  key_from_args, key_of, layout, paths, sample_slices, save_atomic, seed_files, seed_number,
-                  standardization, standardized_rows, zqq_key)
+from keys import (DEFAULT_TARGETS, EVENTS_PER_SEED, KRR_DRAWS, KRR_N_TEST, KRR_TARGETS, N_STD, NTK_SAMPLES, NTK_SIZES,
+                  STEPS, draw_slices, key_from_args, key_of, krr_file, layout, old_krr_files, paths, sample_slices,
+                  save_atomic, seed_files, seed_number, standardization, standardized_rows, zqq_key)
 
 HIST_SEEDS = 10  # seed files of the Z shower whose final multiplicities a uniform shower draws from (1e6 showers)
 MAX_REPLACED = 64  # degenerate training events replaced per KRR draw at most (save_krr_draws); more means something else is wrong
@@ -35,7 +38,7 @@ if not __debug__:  # the numerical guards of the steps are asserts, which python
     raise SystemExit("pipeline.py refuses to run under python -O: its checks are asserts")
 
 
-def run_all(key, steps=STEPS, workers=1, part=(0, 1), targets=KRR_TARGETS):
+def run_all(key, steps=STEPS, workers=1, part=(0, 1), targets=DEFAULT_TARGETS):
     """Everything for the event type key: the steps in order, each skipping the files that exist.
 
     Inputs:
@@ -46,15 +49,17 @@ def run_all(key, steps=STEPS, workers=1, part=(0, 1), targets=KRR_TARGETS):
     workers: processes for the CPU steps (events, features, targets).
     part: (i, n): the features and targets steps do seed files i, i + n, i + 2n, ... only, and the spectra step the
         sample pairs i, i + n, ... of the list (N, s) over NTK_SIZES then NTK_SAMPLES (a job array's share).
-    targets: the targets of the tails and the KRR losses, of KRR_TARGETS.
+    targets: the targets of the run, of KRR_TARGETS: the targets step makes the labels of the labelled ones (those of
+        targets.TARGETS: thrust, C-parameter), the spectra and krr steps the tails and the KRR losses of each, and the
+        clean step waits for all their files.
     """
     gaussian = key["gauss"] is not None
     if "events" in steps and not gaussian:
         make_events(key, layout()["end"], workers)
     if "features" in steps and not gaussian:
         make_features(key, workers, part)
-    if "targets" in steps and not gaussian and key["target"] != "none":
-        make_targets(key, workers, part)
+    if "targets" in steps and labelled_targets(key, targets):
+        make_targets(key, labelled_targets(key, targets), workers, part)
     if "spectra" in steps:
         pairs = [(N, s) for N in NTK_SIZES for s in range(NTK_SAMPLES)]
         std = None  # the standardization, read once per job by the first sample pair that has work
@@ -72,19 +77,33 @@ def run_all(key, steps=STEPS, workers=1, part=(0, 1), targets=KRR_TARGETS):
 
         save_all(key)
     if "clean" in steps:
-        remove_features(key)
+        remove_features(key, targets)
 
 
-def remove_features(key):
-    """Deletes the key's features folder (paths(key)), the large per-seed files, once every spectrum, tail and KRR file
-    of the key exists; the clean step (jobs/clean.sbatch), not among STEPS. Stops, deleting nothing, if a file is
-    missing: the features are still needed for a rerun. The targets, which keys with other feature sets share, stay."""
+def labelled_targets(key, targets):
+    """The labelled targets among `targets` (those of targets.TARGETS, whose labels are computed from the events), in
+    the order given: a tuple. Stops if a target is not one of KRR_TARGETS or is repeated, or if a labelled target is
+    asked for a key whose rows carry no labels (a shower key, whose events have no fixed M, or a Gaussian key)."""
+    assert targets and all(t in KRR_TARGETS for t in targets) and len(set(targets)) == len(targets), targets
+    labelled = tuple(t for t in targets if t in TARGETS)
+    assert not labelled or (key["M"] != "shower" and key["gauss"] is None), \
+        f"the key's rows carry no labels (a shower or a Gaussian key): no {labelled}, ask for K-random only"
+    return labelled
+
+
+def remove_features(key, targets=DEFAULT_TARGETS):
+    """Deletes the key's features folder (paths(key)), the large per-seed files, once every spectrum file and every
+    tail and KRR file of the targets exists; the clean step (jobs/clean.sbatch), not among STEPS. Stops, deleting
+    nothing, if a file is missing: the features are still needed for a rerun. The targets' labels, which keys with
+    other feature sets share, stay."""
     import shutil
 
+    labelled_targets(key, targets)  # checks the targets
     p = paths(key)
-    expected = [p["spectra"] / sample_name(key, n, s) for N in NTK_SIZES for s in range(NTK_SAMPLES) for n in (N, N // 2)]
-    expected += [p["tails"] / "K-random" / sample_name(key, n, s) for N in NTK_SIZES for s in range(NTK_SAMPLES) for n in (N, N // 2)]
-    expected += [p["krr"] / f"L{key['depth']}_P{p_max}_NT{KRR_N_TEST}_gpu.npz" for p_max, _ in KRR_DRAWS]
+    names = [sample_name(key, n, s) for N in NTK_SIZES for s in range(NTK_SAMPLES) for n in (N, N // 2)]
+    expected = [p["spectra"] / name for name in names]
+    expected += [p["tails"] / t / name for t in targets for name in names]
+    expected += [krr_file(key, t, p_max) for t in targets for p_max, _ in KRR_DRAWS]
     missing = [f for f in expected if not f.exists()]
     assert not missing, f"{len(missing)} of the key's spectra, tail or KRR files are missing, e.g. {missing[0]}: nothing deleted"
     if p["features"].exists():
@@ -276,25 +295,39 @@ def by_multiplicity(p, M, fn):
     return out
 
 
-def make_targets(key, workers=1, part=(0, 1)):
-    """The labelled target of each seed file's M-particle snapshot, seed<k>.npy in paths(key)["targets"], aligned with
-    the feature rows. Inputs as make_features. Stops for a key with target "none" or M = "shower"."""
-    assert key["target"] != "none" and key["M"] != "shower", "no labelled target for this key"
+def make_targets(key, labelled, workers=1, part=(0, 1)):
+    """The labels of each labelled target of each seed file's M-particle snapshot, <target>/seed<k>.npy in
+    paths(key)["targets"], aligned with the feature rows.
+
+    Inputs:
+    labelled: the labelled targets, names in targets.TARGETS (thrust, C-parameter).
+    workers, part: as make_features.
+
+    Stops for a key whose rows carry no labels (labelled_targets).
+    """
+    labelled = labelled_targets(key, labelled)
     p = paths(key)
     files = files_for_rows(seed_files(p["events"], "npz", allow_gap=True), key["M"], layout()["end"])[part[0] :: part[1]]
-    p["targets"].mkdir(parents=True, exist_ok=True)
-    remove_stale_parts(p["targets"])
+    for t in labelled:
+        (p["targets"] / t).mkdir(parents=True, exist_ok=True)
+        remove_stale_parts(p["targets"] / t)
     with ProcessPoolExecutor(workers) as pool:
-        list(pool.map(target_of_seed, repeat(key), files))
+        list(pool.map(targets_of_seed, repeat(key), repeat(labelled), files))
 
 
-def target_of_seed(key, event_file):
-    """The key's target (TARGETS in targets.py) of one seed file's M-particle snapshot, saved."""
-    out = paths(key)["targets"] / f"{event_file.stem}.npy"
-    if not out.exists():
-        out.parent.mkdir(parents=True, exist_ok=True)
-        save_atomic(np.save, out, TARGETS[key["target"]](np.load(event_file)[f"snap{key['M'] - 2}_p"]))
-        print(out)
+def targets_of_seed(key, labelled, event_file):
+    """The labels of the labelled targets (TARGETS in targets.py) of one seed file's M-particle snapshot, each saved
+    in its target's folder; a target whose file exists is skipped, and the snapshot is read only if a file is
+    missing."""
+    outs = {t: paths(key)["targets"] / t / f"{event_file.stem}.npy" for t in labelled}
+    missing = {t: out for t, out in outs.items() if not out.exists()}
+    if missing:
+        with np.load(event_file) as f:
+            events = f[f"snap{key['M'] - 2}_p"]
+        for t, out in missing.items():
+            out.parent.mkdir(parents=True, exist_ok=True)
+            save_atomic(np.save, out, TARGETS[t](events))
+            print(out)
 
 
 # NTK spectra and tails, per sample
@@ -307,29 +340,42 @@ def sample_name(key, n, s):
 
 
 def tail_folders(key, targets):
-    """The tails folder of each target in `targets`: paths(key)["tails"] / <the key's labelled target> for "thrust",
-    / K-random for "K-random" (a dict target -> Path)."""
-    assert all(target in KRR_TARGETS for target in targets), targets
-    assert "thrust" not in targets or key["target"] != "none", "the key has no labelled target: ask for K-random only"
-    return {target: paths(key)["tails"] / (key["target"] if target == "thrust" else target) for target in targets}
+    """The tails folder of each target in `targets`, paths(key)["tails"] / <target>: a dict target -> Path."""
+    labelled_targets(key, targets)  # checks the targets
+    return {t: paths(key)["tails"] / t for t in targets}
 
 
-def save_spectra(key, N, s, targets=KRR_TARGETS, std=None):
+def save_if_new(save, path, *args, **kwargs):
+    """save_atomic(save, path, *args, **kwargs) unless path exists: a file that exists is kept, never rewritten (it
+    may have appeared since the caller looked, from another job). Returns whether the file was written."""
+    if path.exists():
+        print(path, "exists already: kept, not rewritten")
+        return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    save_atomic(save, path, *args, **kwargs)
+    return True
+
+
+def save_spectra(key, N, s, targets=DEFAULT_TARGETS, std=None):
     """The spectrum and the targets' tails of NTK sample s of size N and of its half, one dense eigensolve each.
 
     Inputs:
-    std: the key's standardization (mean, sd, y_mean), read here if None (a read of the N_STD rows, done once per job:
-        run_all passes the first call's along).
+    targets: the targets whose tails are made, of KRR_TARGETS.
+    std: the key's standardization for the labelled targets among `targets` (standardization(key, labelled): mean, sd,
+        y_means), read here if None (a read of the N_STD rows, done once per job: run_all passes the first call's
+        along).
 
     Output: for the sample (n = N) and its half (n = N/2), L<depth>_N<n>_s<s>.npy (sample_name) in
     paths(key)["spectra"], all n eigenvalues of K / n largest first (spectrum.all_eigenvalues), and in each target's
-    tails folder (tail_folders) T(1), ..., T(n) (spectrum.tail_sum). A matrix (the sample or its half) whose spectrum
-    file and tail files exist is skipped. Returns the standardization used, or None when both matrices were skipped.
+    tails folder (tail_folders) T(1), ..., T(n) (spectrum.tail_sum). A file that exists is kept, never rewritten: a
+    matrix (the sample or its half) whose spectrum file and tail files all exist is skipped, and one that lacks some
+    is solved again and only the missing files are written. Returns the standardization used, or None when both
+    matrices were skipped.
 
     Method: one reduction per matrix (spectrum.reduce_gpu); the eigenvalues from it (all_eigenvalues); the labelled
-    target's powers from Q^T y (qt_vector_gpu, then the reflectors are freed) and T's eigenvectors (target_powers);
-    K-random's powers are the eigenvalues. Two identities are checked on the way: the eigenvalues sum to the mean of
-    K(x, x) (the trace), and |Q^T y| = |y|.
+    targets' powers from Q^T Y, Y holding one target's labels per column (qt_vector_gpu, then the reflectors are
+    freed), and T's eigenvectors (target_powers); K-random's powers are the eigenvalues. Two identities are checked on
+    the way: the eigenvalues sum to the mean of K(x, x) (the trace), and |Q^T y| = |y| for each labelled target.
     Stops: if a half's size is itself a sample size (its file name would clash), or if an identity fails.
     """
     import cupy as cp
@@ -337,58 +383,63 @@ def save_spectra(key, N, s, targets=KRR_TARGETS, std=None):
     from spectrum import all_eigenvalues, qt_vector_gpu, reduce_gpu, target_powers, tail_sum
 
     assert N // 2 not in NTK_SIZES, "a half's size equals a sample size: the files would clash"
+    labelled = labelled_targets(key, targets)
     p, folders = paths(key), tail_folders(key, targets)
-    todo = []  # the matrices whose files are missing, found before any row is read
+    todo = []  # the matrices with a file missing, and the targets whose tails they lack: found before any row is read
     for rows in sample_slices(N, s):
         n = rows.stop - rows.start
         name = sample_name(key, n, s)
-        outputs = [p["spectra"] / name] + [folder / name for folder in folders.values()]
-        if all(f.exists() for f in outputs):  # the spectrum and the tails
-            print(p["spectra"] / name, "and its tails exist, skipped")
+        missing = [t for t in targets if not (folders[t] / name).exists()]
+        if missing or not (p["spectra"] / name).exists():
+            todo.append((rows, n, name, missing))
         else:
-            todo.append((rows, n, name))
+            print(p["spectra"] / name, "and its tails exist, skipped")
     if not todo:
         return None
-    mean, sd, y_mean = std = standardization(key) if std is None else std
-    for rows, n, name in todo:
-        X, y = standardized_rows(key, rows, mean, sd, y_mean)  # y is centred already
-        t = time.perf_counter()
+    mean, sd, y_means = std = standardization(key, labelled) if std is None else std
+    for rows, n, name, missing in todo:
+        need = {t: y_means[t] for t in missing if t in labelled}  # the labelled targets whose tails this matrix lacks
+        X, Y = standardized_rows(key, rows, mean, sd, need)  # each target's labels centred already
+        start = time.perf_counter()
         trace = float(ntk_diag(cp.asarray(X), key["depth"], sb2=key["sb2"]).mean())  # mean K(x, x) = sum of the eigenvalues of K / n
         d, e, K, tau = reduce_gpu(X, key["depth"], key["sb2"])
         del X
         lam = all_eigenvalues(d, e) / n
         assert abs(lam.sum() - trace) <= 10 * n * EPS * trace, "the eigenvalues do not sum to the trace"
         tails = {}
-        if "thrust" in targets:
-            assert y is not None, "the key's rows carry no labels (a Gaussian key, or target none): no labelled target to compute"
-            q = qt_vector_gpu(K, tau, y)
-            assert abs(np.linalg.norm(q) - np.linalg.norm(y)) <= 10 * n * EPS * np.linalg.norm(y), "Q^T y changed the norm of y"
-            tails["thrust"] = tail_sum(target_powers(d, e, q))
-            assert abs(tails["thrust"][0] - y @ y / n) <= 10 * n * EPS * (y @ y / n), "the powers do not sum to |y|^2 / n"
-        if "K-random" in targets:
+        if need:
+            Y = np.column_stack([Y[t] for t in need])  # (n, m): column j holds the labels of the j-th target of need
+            QY = qt_vector_gpu(K, tau, Y)  # Q^T Y, (n, m)
+            norm_y, norm_qy = np.linalg.norm(Y, axis=0), np.linalg.norm(QY, axis=0)
+            assert (np.abs(norm_qy - norm_y) <= 10 * n * EPS * norm_y).all(), "Q^T y changed the norm of a target's y"
+            T = tail_sum(target_powers(d, e, QY))  # (n, m): column j is the tail of the j-th target
+            for j, t in enumerate(need):
+                y2 = Y[:, j] @ Y[:, j] / n  # |y|^2 / n, which the powers of target t sum to
+                assert abs(T[0, j] - y2) <= 10 * n * EPS * y2, f"{t}: the powers do not sum to |y|^2 / n"
+                tails[t] = T[:, j].copy()
+        if "K-random" in missing:
             tails["K-random"] = tail_sum(lam)
         del K, tau
         cp.get_default_memory_pool().free_all_blocks()
-        for target, T in tails.items():
-            folders[target].mkdir(parents=True, exist_ok=True)
-            save_atomic(np.save, folders[target] / name, T)
-        p["spectra"].mkdir(parents=True, exist_ok=True)
-        save_atomic(np.save, p["spectra"] / name, lam)
-        print(p["spectra"] / name, f"and the tails, {time.perf_counter() - t:.0f} s")
+        for t, T in tails.items():
+            save_if_new(np.save, folders[t] / name, T)
+        save_if_new(np.save, p["spectra"] / name, lam)
+        print(p["spectra"] / name, f"and the tails of {missing}, {time.perf_counter() - start:.0f} s")
     return std
 
 
 # KRR draws
 
 
-def draws(key, p_max, n_draws, mean, sd, y_mean):
-    """The draws of the KRR set with p_max, one after the other (a generator): (X_train, y_train, X_test, y_test), each
-    draw's p_max training and KRR_N_TEST test rows (draw_slices), standardized and centred (y None for a Gaussian key)."""
+def draws(key, p_max, n_draws, mean, sd, y_means):
+    """The draws of the KRR set with p_max, one after the other (a generator): (X_train, Y_train, X_test, Y_test), each
+    draw's p_max training and KRR_N_TEST test rows (draw_slices), the features standardized and the labels of the
+    targets in y_means centred (standardized_rows: Y a dict target -> labels, {} for no labelled target)."""
     for k in range(n_draws):
         train, test = draw_slices(p_max, k)
-        X_train, y_train = standardized_rows(key, train, mean, sd, y_mean)
-        X_test, y_test = standardized_rows(key, test, mean, sd, y_mean)
-        yield X_train, y_train, X_test, y_test
+        X_train, Y_train = standardized_rows(key, train, mean, sd, y_means)
+        X_test, Y_test = standardized_rows(key, test, mean, sd, y_means)
+        yield X_train, Y_train, X_test, Y_test
 
 
 def read_ahead(items):
@@ -407,62 +458,73 @@ def read_ahead(items):
             yield item
 
 
-def save_krr_draws(key, p_max, n_draws, targets=KRR_TARGETS):
-    """The losses of the n_draws KRR draws with p_max training and KRR_N_TEST test events each, on the GPU.
+def save_krr_draws(key, p_max, n_draws, targets=DEFAULT_TARGETS):
+    """The losses of the n_draws KRR draws with p_max training and KRR_N_TEST test events each, on the GPU, for each
+    target in `targets` (of KRR_TARGETS); all the targets of a draw come from one Cholesky factorization.
 
-    Output: L<depth>_P<p_max>_NT<n_test>_gpu.npz in paths(key)["krr"], holding P_array (the checkpoints P'),
-    L_<target> for each target in `targets` (shape (n_draws, len(P_array)): row k is draw k's loss at each P'),
-    seconds (each draw's time in krr_gpu, redone attempts included), replaced (the training events each draw
-    replaced, shape (n_draws,)), p_max, n_test, n_draws, depth, sb2 and normalize. Skipped if it exists and holds
-    every target asked for; stops if it exists without one of them (made with fewer targets: move it away to redo).
+    Output: for each target, its file krr_file(key, target, p_max), L<depth>_P<p_max>_NT<n_test>_gpu.npz in the
+    target's folder of paths(key)["krr"], holding L_<target> (shape (n_draws, len(P_array)): row k is draw k's loss at
+    each P'), P_array (the checkpoints P'), seconds (each draw's time in krr_gpu, redone attempts included, for all
+    the targets computed with it), replaced (the training events each draw replaced, shape (n_draws,)), p_max, n_test,
+    n_draws, depth, sb2 and normalize. A target whose file exists is not computed again, and its file is never
+    rewritten. Stops if such a file holds another number of draws than n_draws or no L_<target>, and if the key has
+    a KRR file of the layout before 2026-12-16 (keys.old_krr_files: every target in one file, in the folder of the
+    key's old target field; split_krr_layout.py splits those).
 
     Method: krr_gpu on each draw in turn, while the next draw's events are read and standardized (read_ahead). A
     training event that adds nothing to the events before it within rounding (krr_gpu.DegenerateEvent: the ridgeless
-    fit does not exist) is replaced, at the same position, by an event from the standardization block
-    (replacement_row), so that the fit at every checkpoint P' still uses P' events, and the draw is redone; the file
-    records how many events each draw replaced ("replaced", shape (n_draws,)).
+    fit does not exist) is replaced, at the same position and in every target's labels, by an event from the
+    standardization block (replacement_row), so that the fit at every checkpoint P' still uses P' events, and the draw
+    is redone; each file records how many events each draw replaced ("replaced", shape (n_draws,)). The replacements
+    depend on the training events only, not on the targets, so a target computed in a later run gets the same ones.
     """
     from krr_gpu import DegenerateEvent, krr_gpu  # imported here: cupy
 
-    assert all(target in KRR_TARGETS for target in targets), targets
-    out = paths(key)["krr"] / f"L{key['depth']}_P{p_max}_NT{KRR_N_TEST}_gpu.npz"
-    if out.exists():
-        with np.load(out) as f:  # the file's draw count must be the one KRR_DRAWS asks for, and its targets those asked
+    labelled = labelled_targets(key, targets)
+    old = old_krr_files(key)
+    assert not old, f"{old[0]} and {len(old) - 1} more: KRR files of the layout before 2026-12-16 (split_krr_layout.py)"
+    todo = []  # the targets whose file is missing
+    for t in targets:
+        out = krr_file(key, t, p_max)
+        if not out.exists():
+            todo.append(t)
+            continue
+        with np.load(out) as f:  # the file's draw count must be the one KRR_DRAWS asks for, and it must hold its target
+            assert [n for n in f.files if n.startswith("L_")] == ["L_" + t], f"{out} holds other losses than L_{t}"
             assert int(f["n_draws"]) == n_draws, f"{out} holds {int(f['n_draws'])} draws; KRR_DRAWS asks for {n_draws}"
-            missing = [target for target in targets if "L_" + target not in f]
-            assert not missing, f"{out} lacks the targets {missing}: move it away to compute them"
         print(out, "exists, skipped")
+    if not todo:
         return
     assert n_draws > 0, n_draws
-    mean, sd, y_mean = standardization(key)
-    L = {target: [] for target in targets}  # each draw's loss (not the Cholesky factor), one list per target
+    mean, sd, y_means = standardization(key, tuple(t for t in labelled if t in todo))
+    L = {t: [] for t in todo}  # each draw's loss (not the Cholesky factor), one list per target
     seconds, replaced = [], []
-    for k, (X_train, y_train, X_test, y_test) in enumerate(read_ahead(draws(key, p_max, n_draws, mean, sd, y_mean))):
-        assert "thrust" not in targets or y_train is not None, "the key's rows carry no labels (a Gaussian key, or target none): no labelled target to compute"
-        t = time.perf_counter()
+    for k, (X_train, Y_train, X_test, Y_test) in enumerate(read_ahead(draws(key, p_max, n_draws, mean, sd, y_means))):
+        start = time.perf_counter()
         events = []  # the training positions replaced in this draw, in order
         while True:
             try:
-                res = krr_gpu(X_train, y_train, X_test, y_test, key["depth"], key["sb2"], targets)
+                res = krr_gpu(X_train, Y_train, X_test, Y_test, key["depth"], key["sb2"], tuple(todo))
                 break
             except DegenerateEvent as e:
                 assert len(events) < MAX_REPLACED, f"draw {k}: {len(events)} events replaced already ({e})"
                 row = replacement_row(p_max, k, len(events))
-                X_row, y_row = standardized_rows(key, slice(row, row + 1), mean, sd, y_mean)
+                X_row, Y_row = standardized_rows(key, slice(row, row + 1), mean, sd, y_means)
                 X_train[e.event] = X_row[0]
-                if y_train is not None:
-                    y_train[e.event] = y_row[0]
+                for t in Y_train:  # the same event's labels, for every labelled target
+                    Y_train[t][e.event] = Y_row[t][0]
                 events.append(e.event)
                 print(f"draw {k}: {e}; replaced by row {row} of the standardization block, draw redone")
-        seconds.append(time.perf_counter() - t)
+        seconds.append(time.perf_counter() - start)
         replaced.append(len(events))
-        for target in L:
-            L[target].append(res["L_" + target])
-    out.parent.mkdir(parents=True, exist_ok=True)
-    save_atomic(np.savez, out, P_array=res["P_array"], seconds=np.array(seconds), replaced=np.array(replaced), p_max=p_max,
-             n_test=KRR_N_TEST, n_draws=n_draws, depth=key["depth"], sb2=key["sb2"], normalize=key["normalize"],
-             **{"L_" + t: np.array(v) for t, v in L.items()})
-    print(out, f"{n_draws} draws, {sum(seconds) / 60:.1f} min in krr_gpu, {sum(replaced)} training events replaced in {sum(r > 0 for r in replaced)} draws")
+        for t in L:
+            L[t].append(res["L_" + t])
+    for t in todo:
+        save_if_new(np.savez, krr_file(key, t, p_max), **{"L_" + t: np.array(L[t])}, P_array=res["P_array"],
+                    seconds=np.array(seconds), replaced=np.array(replaced), p_max=p_max, n_test=KRR_N_TEST,
+                    n_draws=n_draws, depth=key["depth"], sb2=key["sb2"], normalize=key["normalize"])
+    print(paths(key)["krr"], f"{todo}: {n_draws} draws of p_max = {p_max}, {sum(seconds) / 60:.1f} min in krr_gpu, "
+          f"{sum(replaced)} training events replaced in {sum(r > 0 for r in replaced)} draws")
 
 
 def replacement_row(p_max, k, j):
@@ -485,7 +547,7 @@ if __name__ == "__main__":
     parser.add_argument("--steps", nargs="+", default=STEPS, choices=STEPS + ("clean",))
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--part", type=int, nargs=2, default=(0, 1), metavar=("I", "N"))
-    parser.add_argument("--targets", nargs="+", default=KRR_TARGETS, choices=KRR_TARGETS)
+    parser.add_argument("--targets", nargs="+", default=DEFAULT_TARGETS, choices=KRR_TARGETS)
     key_from_args(parser)
     a = parser.parse_args()
     run_all(key_of(a), a.steps, a.workers, tuple(a.part), tuple(a.targets))

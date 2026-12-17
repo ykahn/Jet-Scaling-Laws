@@ -60,11 +60,11 @@ def save_cov_spectrum(key, n=COV_N):
         print(out, "exists, skipped")
         return
     assert n <= NTK_SIZES[0], (n, NTK_SIZES[0])
-    mean, sd, y_mean = standardization(key)
+    mean, sd, _ = standardization(key)  # the features' standardization; no labels are read
     samples = []
     for s in range(NTK_SAMPLES):
         rows = sample_slices(NTK_SIZES[0], s)[0]
-        samples.append(standardized_rows(key, slice(rows.start, rows.start + n), mean, sd, y_mean)[0])
+        samples.append(standardized_rows(key, slice(rows.start, rows.start + n), mean, sd, {})[0])
     lam = np.array([cov_eigenvalues(X) for X in samples])
     R = cov_factor(np.concatenate(samples))
     out.parent.mkdir(parents=True, exist_ok=True)

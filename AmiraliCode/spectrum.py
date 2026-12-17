@@ -153,26 +153,26 @@ def sytrd_gpu(K):
 
 
 def qt_vector_gpu(reflectors, tau, y):
-    """Q^T y for one vector y: a numpy array (n,).
+    """Q^T y for one vector y, or for each column of a matrix y: a numpy array of y's shape, (n,) or (n, m).
 
     Inputs:
     reflectors, tau: sytrd_gpu's (the n x n cupy array and the scale factors).
-    y: the centred labels of the n events, numpy (n,).
+    y: the centred labels of the n events, numpy (n,); or (n, m), one target's labels per column.
 
     Method: Q = H_0 H_1 ... H_{n-2}, so Q^T y = H_{n-2} ... H_0 y, one reflection H_i = I - tau_i v_i v_i^T at a time
-    on the GPU. LAPACK stores v_i as zeros up to entry i, a 1 at entry i + 1, and entries i + 2, ..., n - 1 in column
-    i of the array below its first subdiagonal.
+    on the GPU, applied to every column at once. LAPACK stores v_i as zeros up to entry i, a 1 at entry i + 1, and
+    entries i + 2, ..., n - 1 in column i of the array below its first subdiagonal.
     """
     import cupy as cp
 
     n = len(y)
-    q = cp.asarray(y, dtype=np.float64)
+    q = cp.asarray(y, dtype=np.float64).reshape(n, -1)  # one column per vector
     for i in range(n - 1):
         v = reflectors[i + 2 :, i]  # v_i's entries below its unit entry
-        s = tau[i] * (q[i + 1] + v @ q[i + 2 :])  # tau_i (v_i . q), with the unit entry written out
+        s = tau[i] * (q[i + 1] + v @ q[i + 2 :])  # tau_i (v_i . q) for each column, with the unit entry written out
         q[i + 1] -= s
-        q[i + 2 :] -= s * v
-    return cp.asnumpy(q)
+        q[i + 2 :] -= v[:, None] * s  # s v_i, column by column
+    return cp.asnumpy(q).reshape(np.shape(y))
 
 
 STEMR_ENTRIES = 1_000_000_000  # entries (8 GB) of one dstemr call's eigenvector array n x k (target_powers): k <= STEMR_ENTRIES / n
@@ -181,12 +181,13 @@ STEMR_THREADS = 12  # dstemr calls at once (STEMR_THREADS x 8 GB of host memory)
 
 
 def target_powers(d, e, q):
-    """p_j = (u_j . y)^2 / n for all n modes of K, largest eigenvalue first: a numpy array (n,). (T here is the
-    tridiagonal matrix; the tail T(k) of tail_sum is another T.)
+    """p_j = (u_j . y)^2 / n for all n modes of K, largest eigenvalue first: a numpy array (n,), or (n, m) with one
+    column per vector y when q has m columns. (T here is the tridiagonal matrix; the tail T(k) of tail_sum is another
+    T.)
 
     Inputs:
     d, e: T's diagonal and off-diagonal (sytrd_gpu).
-    q: Q^T y (qt_vector_gpu).
+    q: Q^T y (qt_vector_gpu), (n,) or (n, m).
 
     Method: u_j = Q z_j with z_j the eigenvectors of T, so u_j . y = z_j . (Q^T y). The z_j come from LAPACK's dstemr
     (the MRRR algorithm) in index ranges whose n x k eigenvector arrays have at most STEMR_ENTRIES entries,
@@ -201,7 +202,7 @@ def target_powers(d, e, q):
     from concurrent.futures import ThreadPoolExecutor
 
     n = len(d)
-    p = np.empty(n)
+    p = np.empty(np.shape(q))  # (n,) or (n, m), like q
     bounds = stemr_cuts(d, e, stemr_ranges(n))
     assert max(b - a for a, b in zip(bounds[:-1], bounds[1:])) * n <= STEMR_ENTRIES, bounds
 
@@ -318,8 +319,9 @@ def stemr_cuts(d, e, ranges, window=STEMR_WINDOW):
 
 
 def tail_sum(p):
-    """T(k) = sum_{j >= k} p_j for k = 1, ..., len(p), from all n powers: a numpy array (n,).
+    """T(k) = sum_{j >= k} p_j for k = 1, ..., len(p), from all n powers: a numpy array (n,); for p of shape (n, m),
+    the tail of each column, (n, m).
 
     Method: summed from the smallest mode up, so that the small tail is not lost in rounding.
     """
-    return np.cumsum(p[::-1])[::-1]
+    return np.cumsum(p[::-1], axis=0)[::-1]

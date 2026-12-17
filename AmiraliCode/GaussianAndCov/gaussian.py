@@ -18,7 +18,7 @@ for the events themselves); its event name is the base's plus _gauss<m> or _gaus
 events, features or targets: its rows are drawn when asked for (keys.standardized_rows -> gaussian_rows), with a seed
 fixed by the rows asked for, so that sample s of size N is the same rows in every run, and disjoint blocks of the row
 table are independent draws. The spectra and KRR steps then run on it as on events; its rows carry no labels, so the
-targets that need them (thrust) cannot be asked for.
+targets that need them (thrust, C-parameter) cannot be asked for.
 """
 
 import sys

@@ -46,11 +46,12 @@ On the figures the local exponent a(k) is written alpha(k), the symbol of the fi
                   lines (Amir, 2026-12-15).
 
 save_all(key) writes every figure (the tables among them) into plots/pdf/ and plots/png/, under
-NTK-r-KRR/<event name>/<M, features, kernel, target, depth>/{NTK, r/<target>, KRR, exponents, misc}/; a copy of each PNG goes to plots/by-plot-type/<plot type>/
+NTK-r-KRR/<event name>/<M, features, kernel, depth>/{NTK, r/<target>, KRR, exponents, misc}/; a copy of each PNG goes to plots/by-plot-type/<plot type>/
 <event name>__<key folder>.png (PLOT_TYPES), so that one type of figure can be compared across keys; the notebook notebooks/NTK-r-KRR.ipynb shows the same figures for a list of keys with
 windows of its choice. The named folder plots/NTK-r-KRR/ (NAMED; .pdf and .png side by side, files named as in
 by-plot-type) keeps copies of the departure figures, NTK-4-panel/ and r-4-panel/<target>/, and the overview figures,
-NTK-r-KRR-and-LocalSlopes/<thrust, K-random, thrust-and-K-random>/, one target or both.
+NTK-r-KRR-and-LocalSlopes/<target>/ for each target, and <the targets joined by -and-, as thrust-and-K-random>/
+for all of them.
 """
 
 import sys
@@ -62,7 +63,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # AmiraliCode, so that this file imports its modules from anywhere
 
-from keys import KRR_TARGETS, NTK_SAMPLES, event_name, kernel_name  # noqa: E402
+from keys import KRR_DRAWS, KRR_TARGETS, NTK_SAMPLES, event_name, kernel_name, krr_file, old_krr_files, paths  # noqa: E402
 from plots import style  # noqa: E402
 from post_processing import (MA_FACTOR, N_BIG, N_SMALL, SEM_FACTOR, KRR_final_loss_fn, alpha_departure,  # noqa: E402
                              alpha_with_uncertainties, fit_alpha, fit_gamma, fit_r, gamma_with_uncertainties, krr_table,
@@ -86,7 +87,8 @@ P_FIT = (50, 1000)  # the fit window of gamma: checkpoints P_min <= P' <= P_max
 PROCESS = {"Zqq": r"$Z \to q\bar q$", "Zuu": r"$Z \to u\bar u$", "uniform": "uniform"}  # the process field of a key, in words
 COLOURS = {"N": style.BLUE, "richardson": style.ORANGE, "richardson_small": style.GREEN}  # the estimates at N, and at N_SMALL
 DEVIATION = "#444444"  # the departure figure's deviation curves
-TARGET_COLOURS = {"thrust": style.BLUE, "K-random": style.GREEN}  # the KRR curves and the exponents plot
+# the colour of each target in the KRR curves, the exponents plot and the overview
+TARGET_COLOURS = {"thrust": style.BLUE, "C-parameter": "#8e44ad", "K-random": style.GREEN}
 EQ12_ALPHA = 0.5  # Eq. (12)'s curves in the overview are drawn this faint (plot_overview's eq12)
 ESTIMATE = {"N": r"$\lambda_k(N)$, $T(k)(N)$", "richardson": r"Richardson: $2x(N) - x(N/2)$"}  # legend entries
 TAIL = r"\sqrt{T(k)}"
@@ -351,7 +353,7 @@ def plot_r(key, target, N=N_DEFAULT, k_range=K_FIT, ax=None):
     range (SEM bands), and the fit line on the Richardson estimate.
 
     Inputs:
-    target: the key's labelled target, or "K-random".
+    target: a labelled target (thrust, C-parameter) or "K-random".
     N, k_range, ax: as in plot_spectrum.
 
     Output: the figure, and {"r": {target: {"N": (r, over the samples, of the fit), "richardson": ...}}}.
@@ -391,7 +393,7 @@ def plot_r_departure(key, target):
     use the spectrum's. Output: the figure.
 
     Inputs:
-    target: the key's labelled target, or "K-random".
+    target: a labelled target (thrust, C-parameter) or "K-random".
     """
     small, big = f"{N_SMALL // 1000}k", f"{N_BIG // 1000}k"
     est = dict(tail_estimates(key, N_BIG, target),
@@ -459,23 +461,24 @@ def gamma_centres(P):
     return np.geomspace(P[0] * np.sqrt(2) * 1.01, P[-1] / np.sqrt(2) / 1.01, 60)
 
 
-def krr_name(key, target):
-    return target if target == "K-random" else key["target"]
-
-
 def krr_targets(key):
-    """The targets the key's saved KRR draws hold: the entries of KRR_TARGETS whose losses ("L_thrust", "L_K-random",
-    krr_gpu's names) every saved set has (post_processing.load_krr_draws): a tuple in KRR_TARGETS' order. A run made
-    with --targets K-random (pipeline.py) holds "K-random" alone. Raises FileNotFoundError when the key has no KRR
-    files. The default `targets` of the KRR figures."""
-    sets = load_krr_draws(key)
-    return tuple(t for t in KRR_TARGETS if all("L_" + t in d for d in sets))
+    """The targets whose KRR draws the key has saved: the entries of KRR_TARGETS with a file for every set of
+    KRR_DRAWS in their folder of paths(key)["krr"] (keys.krr_file), a tuple in KRR_TARGETS' order. A run made with
+    --targets K-random (pipeline.py) has "K-random" alone. Raises FileNotFoundError when there is none. Stops while the
+    key has a KRR file of the layout before 2026-12-16 (keys.old_krr_files; split_krr_layout.py splits them). The
+    default `targets` of the KRR figures."""
+    old = old_krr_files(key)
+    assert not old, f"{old[0]} and {len(old) - 1} more: KRR files of the layout before 2026-12-16 (split_krr_layout.py)"
+    have = tuple(t for t in KRR_TARGETS if all(krr_file(key, t, p_max).exists() for p_max, _ in KRR_DRAWS))
+    if not have:
+        raise FileNotFoundError(2, "no KRR draws", str(paths(key)["krr"]))
+    return have
 
 
 def tail_targets(key):
-    """The targets the key's tails hold (pipeline.py: the labelled target, unless the key's target is "none", and
-    K-random): a tuple in KRR_TARGETS' order, with the labelled target as "thrust" (krr_gpu's name for it)."""
-    return tuple(t for t in KRR_TARGETS if t == "K-random" or key["target"] != "none")
+    """The targets whose tails the key has saved: the entries of KRR_TARGETS whose folder in paths(key)["tails"] holds
+    the tail of sample 0 at N_DEFAULT (pipeline.save_spectra), a tuple in KRR_TARGETS' order."""
+    return tuple(t for t in KRR_TARGETS if (paths(key)["tails"] / t / f"L{key['depth']}_N{N_DEFAULT}_s0.npy").exists())
 
 
 def plot_krr(key, p_range=P_FIT, targets=None, ax=None, eq12=None):
@@ -484,15 +487,15 @@ def plot_krr(key, p_range=P_FIT, targets=None, ax=None, eq12=None):
 
     Inputs:
     p_range: the fit window (P_min, P_max) of gamma.
-    targets: "thrust" (the key's labelled target) and/or "K-random", as saved by krr_gpu; None for the ones the
-        saved draws hold (krr_targets).
+    targets: names in KRR_TARGETS (thrust, C-parameter, K-random); None for the ones whose draws are saved
+        (krr_targets).
     ax: the Axes to draw on; made here if None.
     eq12: None, or the Cengiz Eqn curve per target, {target: (Ps, E, band)}: Eq. (12)'s prediction E(P) at the
         training sizes Ps with its band (plots.eq12_vs_krr.eq12_curve, richardson_extrapolated_mode). Drawn faint
         (EQ12_ALPHA) and dash-dotted in the target's colour, labelled "<target>, Cengiz Eqn", up to the target's
         largest KRR training size (Amir, 2026-12-15).
 
-    Output: the figure, and {"gamma": {target: (gamma, over the draws, of the fit)}}, the labelled target under its name.
+    Output: the figure, and {"gamma": {target: (gamma, over the draws, of the fit)}}.
     """
     if ax is None:
         _, ax = style.figure()
@@ -502,19 +505,19 @@ def plot_krr(key, p_range=P_FIT, targets=None, ax=None, eq12=None):
     for target in targets:
         P, table = krr_table(key, target)
         _, L, SEM, _ = KRR_final_loss_fn(key, target)
-        name = key["target"] if target == "thrust" else target  # gammas keyed as r is, by the target's own name
-        gammas[name] = gamma_with_uncertainties(P, table, p_range)
+        gammas[target] = gamma_with_uncertainties(P, table, p_range)
         handles.append(_band(ax, P, L, SEM, TARGET_COLOURS[target]))
-        labels.append(rf"{krr_name(key, target)}, fit: $\gamma$ = {exponent(*gammas[name])}")
+        labels.append(rf"{target}, fit: $\gamma$ = {exponent(*gammas[target])}")
         gamma, lnC = fit_gamma(P, L, p_range)
         Pf = P[(P >= p_range[0]) & (P <= p_range[1])]
         ax.plot(Pf, np.exp(lnC) * Pf**-gamma, "--", color=style.FIT, lw=style.FIT_LW, zorder=1)
         if target in eq12:
             Ps, E, band = (x[eq12[target][0] <= P[-1]] for x in eq12[target])  # up to the KRR's largest P
             handles.append(_band(ax, Ps, E, band, TARGET_COLOURS[target], alpha=EQ12_ALPHA, ls="-."))
-            labels.append(f"{krr_name(key, target)}, Cengiz Eqn")
-    draws = ", ".join(f"{int(d['n_draws'])} draws to $P = {int(d['p_max']):,}$" for d in load_krr_draws(key))
-    draws = f"KRR, ridge 0; {int(load_krr_draws(key)[0]['n_test']):,} test events per draw\n{draws}"
+            labels.append(f"{target}, Cengiz Eqn")
+    sets = load_krr_draws(key, targets[0])  # the sets of draws, the same for every target (KRR_DRAWS)
+    draws = ", ".join(f"{int(d['n_draws'])} draws to $P = {int(d['p_max']):,}$" for d in sets)
+    draws = f"KRR, ridge 0; {int(sets[0]['n_test']):,} test events per draw\n{draws}"
     ax.set_xscale("log")
     ax.set_yscale("log")
     ax.set_xlabel("training size $P$")
@@ -535,7 +538,7 @@ def plot_local_gamma(key, targets=None, ax=None):
         cP = gamma_centres(P)
         g, g_u, g_f = local_gamma(P, table, cP)
         handles.append(_band(ax, cP, g, np.maximum(g_u, g_f), TARGET_COLOURS[target]))
-        labels.append(krr_name(key, target))
+        labels.append(target)
     ax.set_xscale("log")
     ax.set_xlabel("training size $P$")
     ax.set_ylabel(r"$\gamma(P)$")
@@ -566,14 +569,14 @@ def plot_exponents(key, N=N_DEFAULT, targets=None, ax=None):
         cP = gamma_centres(P)
         g, g_u, g_f = local_gamma(P, table, cP)
         handles.append(_band(ax, cP, g, np.maximum(g_u, g_f), c))
-        labels.append(rf"{krr_name(key, target)}: $\gamma(P)$")
+        labels.append(rf"{target}: $\gamma(P)$")
         r_k, r_u, r_f = local_r(lam_s, richardson_tails(key, N, target), ks)
         r_sem = np.maximum(r_u, r_f)
         handles.append(_band(ax, ks, 2 * a * r_k, 2 * np.hypot(r_k * a_sem, a * r_sem), c, ls="--"))
-        labels.append(rf"{krr_name(key, target)}: $2\alpha(k)\,r(k)$")
+        labels.append(rf"{target}: $2\alpha(k)\,r(k)$")
         if target == "K-random":
             handles.append(_band(ax, ks, a - 1, a_sem, c, ls=":"))
-            labels.append(rf"{krr_name(key, target)}: $2\alpha(k)\,r_\alpha(k) = \alpha(k) - 1$, $r_\alpha := (\alpha - 1)/2\alpha$")
+            labels.append(rf"{target}: $2\alpha(k)\,r_\alpha(k) = \alpha(k) - 1$, $r_\alpha := (\alpha - 1)/2\alpha$")
     ax.set_xscale("log")
     ax.set_xlabel("mode $k$ = training size $P$")
     ax.set_ylabel("local exponent")
@@ -602,7 +605,7 @@ def plot_overview(key, targets=None, N=N_DEFAULT, k_range=K_FIT, p_range=P_FIT, 
     The title is the setting's two lines only (Amir, 2026-12-15).
 
     Inputs:
-    targets: "thrust" (the key's labelled target) and/or "K-random"; None for the ones the saved KRR draws hold
+    targets: names in KRR_TARGETS (thrust, C-parameter, K-random); None for the ones whose KRR draws are saved
         (krr_targets).
     N: the sample size of the spectra and the tails (one of NTK_SIZES).
     k_range, p_range: the fit windows of alpha and r (ranks), and of gamma (training sizes).
@@ -651,7 +654,7 @@ def plot_overview(key, targets=None, N=N_DEFAULT, k_range=K_FIT, p_range=P_FIT, 
         fit_line = ax_r.plot(lf, np.exp(lnB) * lf**r, "--", color=style.FIT, lw=style.FIT_LW, zorder=1)[0]
         fit = rf"fit: $r$ = {exponent(*r_with_uncertainties(lam_s, T_s, *k_range))}"
         handles.append(fit_line if one else data_line)
-        labels.append(fit if one else f"{krr_name(key, target)}, {fit}")
+        labels.append(fit if one else f"{target}, {fit}")
         k_tails[target] = trusted_tail_at(key, target, N)["r"]
     ax_r.set_xscale("log")
     ax_r.set_yscale("log")
@@ -669,11 +672,11 @@ def plot_overview(key, targets=None, N=N_DEFAULT, k_range=K_FIT, p_range=P_FIT, 
         fit_line = ax_k.plot(Pf, np.exp(lnC) * Pf**-gamma, "--", color=style.FIT, lw=style.FIT_LW, zorder=1)[0]
         fit = rf"fit: $\gamma$ = {exponent(*gamma_with_uncertainties(P, table, p_range))}"
         handles.append(fit_line if one else data_line)
-        labels.append(fit if one else f"{krr_name(key, target)}, {fit}")
+        labels.append(fit if one else f"{target}, {fit}")
         if target in eq12:
             Ps, E, band = eq12[target]
             handles.append(_band(ax_k, Ps, E, band, TARGET_COLOURS[target], alpha=EQ12_ALPHA, ls="-."))
-            labels.append(("" if one else f"{krr_name(key, target)}, ") + "Cengiz Eqn")
+            labels.append(("" if one else f"{target}, ") + "Cengiz Eqn")
     ax_k.set_xscale("log")
     ax_k.set_yscale("log")
     ax_k.set_xlabel("training size $P$")
@@ -688,7 +691,7 @@ def plot_overview(key, targets=None, N=N_DEFAULT, k_range=K_FIT, p_range=P_FIT, 
         a, a_u, a_f = local_alpha(lam_s, ks)
         r_k, r_u, r_f = local_r(lam_s, richardson_tails(key, N, target), ks)
         a_sem, r_sem = np.maximum(a_u, a_f), np.maximum(r_u, r_f)
-        who = "" if one else f"{krr_name(key, target)}: "
+        who = "" if one else f"{target}: "
         handles.append(_band(ax_b, ks, 2 * a * r_k, 2 * np.hypot(r_k * a_sem, a * r_sem), c, ls="--"))
         labels.append(who + r"$2\alpha(k)\,r(k)$")
         P, table = krr_table(key, target)
@@ -702,7 +705,7 @@ def plot_overview(key, targets=None, N=N_DEFAULT, k_range=K_FIT, p_range=P_FIT, 
         Ps, E, _ = eq12[target]
         slope = -np.gradient(np.log(E), np.log(Ps))
         handles.append(ax_b.plot(Ps, slope, color=TARGET_COLOURS[target], ls="-.", alpha=EQ12_ALPHA)[0])
-        labels.append(("" if one else f"{krr_name(key, target)}: ") + r"$\gamma(P)$ of Cengiz Eqn")
+        labels.append(("" if one else f"{target}: ") + r"$\gamma(P)$ of Cengiz Eqn")
     ax_b.set_ylim(ylim)
     ax_b.set_xlabel(r"mode $k$ (for $2\alpha(k)\,r(k)$), training size $P$ (for $\gamma(P)$)")
     ax_b.set_ylabel("local exponent")
@@ -732,8 +735,8 @@ def plot_uncertainties(key, N=N_DEFAULT, targets=None):
     ax = axes[1]
     for target in tail_targets(key):
         r_k, r_u, r_f = local_r(lam_s, richardson_tails(key, N, target), ks)
-        ax.plot(ks, r_u, color=TARGET_COLOURS[target], label=f"{krr_name(key, target)}: over the samples")
-        ax.plot(ks, r_f, color=TARGET_COLOURS[target], ls="--", label=f"{krr_name(key, target)}: of the fit")
+        ax.plot(ks, r_u, color=TARGET_COLOURS[target], label=f"{target}: over the samples")
+        ax.plot(ks, r_f, color=TARGET_COLOURS[target], ls="--", label=f"{target}: of the fit")
     ax.set_xlabel("mode $k$")
     ax.set_ylabel("uncertainty of $r(k)$")
     ax = axes[2]
@@ -741,8 +744,8 @@ def plot_uncertainties(key, N=N_DEFAULT, targets=None):
         P, table = krr_table(key, target)
         cP = gamma_centres(P)
         g, g_u, g_f = local_gamma(P, table, cP)
-        ax.plot(cP, g_u, color=TARGET_COLOURS[target], label=f"{krr_name(key, target)}: over the draws")
-        ax.plot(cP, g_f, color=TARGET_COLOURS[target], ls="--", label=f"{krr_name(key, target)}: of the fit")
+        ax.plot(cP, g_u, color=TARGET_COLOURS[target], label=f"{target}: over the draws")
+        ax.plot(cP, g_f, color=TARGET_COLOURS[target], ls="--", label=f"{target}: of the fit")
     ax.set_xlabel("training size $P$")
     ax.set_ylabel(r"uncertainty of $\gamma(P)$")
     for ax in axes:
@@ -758,8 +761,9 @@ def plot_uncertainties(key, N=N_DEFAULT, targets=None):
 
 def key_folder(key):
     """The key's plot folder, relative to plots/pdf, plots/png and plots/tables:
-    NTK-r-KRR/<event name>/M<M>_<features>_<kernel_name>_<target>_L<depth>."""
-    return PLOTS / event_name(key) / f"M{key['M']}_{key['features']}_{kernel_name(key)}_{key['target']}_L{key['depth']}"
+    NTK-r-KRR/<event name>/M<M>_<features>_<kernel_name>_L<depth> (with the target, _thrust_ or _none_, before the
+    depth until 2026-12-16)."""
+    return PLOTS / event_name(key) / f"M{key['M']}_{key['features']}_{kernel_name(key)}_L{key['depth']}"
 
 
 def predicted(alpha, r):
@@ -821,8 +825,9 @@ def save_all(key, N=N_DEFAULT, k_range=K_FIT, p_range=P_FIT, folder=None, eq12=N
     """Writes every figure, the tables as figures among them, into plots/pdf/ and plots/png/, under the key's folder
     (key_folder, or folder, relative to those two) and NTK/, r/<target>/, KRR/, exponents/ or misc/; the departure
     figures also into the named folder (NAMED/NTK-4-panel, NAMED/r-4-panel/<target>), and the overview figures
-    (plot_overview, one per target the KRR draws hold and, with both, one with both) into
-    NAMED/OVERVIEW/<target or thrust-and-K-random>, all named <event name>__<key folder>; returns the exponents dict.
+    (plot_overview, one per target whose KRR draws are saved and, with several, one with all of them) into
+    NAMED/OVERVIEW/<target, or the targets joined by -and-, as thrust-and-K-random>, all named
+    <event name>__<key folder>; returns the exponents dict.
     The tail figures run over tail_targets, the KRR ones over krr_targets. A figure whose files are not there yet (a
     key that ran only some steps) is skipped and said so.
     eq12: the Cengiz Eqn curve per KRR target for the KRR figure and the overview (plot_krr, plot_overview), {target:
@@ -869,7 +874,7 @@ def save_all(key, N=N_DEFAULT, k_range=K_FIT, p_range=P_FIT, folder=None, eq12=N
     except FileNotFoundError as missing:
         have = ()
         print(f"overview: skipped, no KRR draws yet ({missing.filename})")
-    for sub, ts in [(t, (t,)) for t in have] + ([("thrust-and-K-random", have)] if len(have) == 2 else []):
+    for sub, ts in [(t, (t,)) for t in have] + ([("-and-".join(have), have)] if len(have) > 1 else []):
         try:
             fig = plot_overview(key, ts, N, k_range, p_range, {t: eq12[t] for t in ts if t in eq12})
         except FileNotFoundError as missing:

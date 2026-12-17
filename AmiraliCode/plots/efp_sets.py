@@ -33,8 +33,7 @@ MARKER = {3: "o", 4: "o", 5: "o", "shower": "o"}  # M is told by colour alone (A
 def key(process, M, V, D):
     """The key of the default setting with the process, M (a number or "shower") and the feature set efpV<V>D<D>."""
     return dict(process=process, ecm=91.188, alpha_s=0.1365, alpha_s_running=True, massless=True, M=M,
-                features=f"efpV{V}D{D}", target="none" if M == "shower" else "thrust", depth=4, normalize="none",
-                sb2=0.1, gauss=None)
+                features=f"efpV{V}D{D}", depth=4, normalize="none", sb2=0.1, gauss=None)
 
 
 def deff_table(scan, fixed):

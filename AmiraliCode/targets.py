@@ -18,4 +18,29 @@ def thrust(events):
     return longest / np.linalg.norm(p, axis=2).sum(axis=1)
 
 
-TARGETS = {"thrust": thrust}
+#Formula from https://arxiv.org/pdf/1411.6633. For massive partons.
+def c_parameter(events):
+    """The C-parameter of each event, Eq. (10) of arXiv:1411.6633 (cited above the function).
+
+    Inputs:
+    events: (n, M, 4), rows (E, px, py, pz); p_i is the 3-momentum of particle i, and theta_ij the angle between p_i
+    and p_j.
+
+    Output: C = (3/2) sum_{i,j} |p_i| |p_j| sin^2(theta_ij) / (sum_i |p_i|)^2, shape (n,). It uses the 3-momenta only
+    (E is never used), so it holds for massive partons, and it equals 3 (l1 l2 + l2 l3 + l3 l1), with l1, l2, l3 the
+    eigenvalues of the 3 x 3 matrix sum_i p_i p_i^T / |p_i| divided by sum_i |p_i| (they sum to 1). So C is 0 for two
+    back-to-back partons, 1 for an isotropic event (l1 = l2 = l3 = 1/3), and at most 3/4 for an event in a plane (one
+    eigenvalue 0), as every 3-parton event is in its centre-of-mass frame.
+
+    Method: the sum runs over all ordered pairs (i, j); the i = j terms are 0.
+    """
+    p = events[..., 1:]  # the 3-momenta p_i, (n, M, 3)
+    norms = np.linalg.norm(p, axis=2)  # |p_i|, (n, M)
+    unit = p / norms[..., None]  # the unit vectors p_i / |p_i|, (n, M, 3)
+    cos = np.einsum("nia,nja->nij", unit, unit)  # cos(theta_ij) for every pair, (n, M, M)
+    sin2 = 1 - cos**2  # sin^2(theta_ij), (n, M, M)
+    pair_sum = np.einsum("ni,nj,nij->n", norms, norms, sin2)  # the sum over pairs in C, (n,)
+    return 1.5 * pair_sum / norms.sum(axis=1) ** 2
+
+
+TARGETS = {"thrust": thrust, "C-parameter": c_parameter}

@@ -20,7 +20,7 @@ import json
 
 import numpy as np
 
-from keys import KRR_DRAWS, KRR_N_TEST, NTK_SAMPLES, NTK_SIZES, paths
+from keys import KRR_DRAWS, NTK_SAMPLES, NTK_SIZES, krr_file, old_krr_files, paths
 
 # The local exponents' windows: centres per decade, the first centre, the half-width factor (k / factor <= k' <= k * factor)
 CENTRES_PER_DECADE, FIRST_CENTRE, WINDOW_FACTOR = 1000, 3, np.sqrt(2)
@@ -233,7 +233,7 @@ def deff_fit(key, target="K-random", p_range=DEFF_P_RANGE):
     uncertainties carried through, max(u_samples, u_fit) / gamma^2.
 
     Inputs:
-    target: "thrust" (the key's labelled target) or "K-random".
+    target: a labelled target (thrust, C-parameter) or "K-random".
     p_range: the fit window (P_min, P_max) in training sizes P'.
     """
     P, table = krr_table(key, target)
@@ -456,7 +456,7 @@ def tail_departure(key, target):
     modes k = 1, ..., N_SMALL / 2, as spectrum_departure for the spectrum.
 
     Inputs:
-    target: the key's labelled target, or "K-random".
+    target: a labelled target (thrust, C-parameter) or "K-random".
     """
     n = N_SMALL // 2
     return deviation(richardson_tails(key, N_SMALL, target), richardson_tails(key, N_BIG, target)[:, :n],
@@ -470,7 +470,7 @@ def r_departure(key, target):
     over the samples and u_fit).
 
     Inputs:
-    target: the key's labelled target, or "K-random".
+    target: a labelled target (thrust, C-parameter) or "K-random".
     """
     ks = window_centres(N_SMALL // 2)
     r_small, f_small = local_r_samples(richardson_samples(key, N_SMALL), richardson_tails(key, N_SMALL, target), ks)
@@ -514,7 +514,7 @@ def load_tails(key, N, target):
 
     Inputs:
     N: the sample size or a half's size (files named by their own n).
-    target: the key's labelled target, or "K-random".
+    target: a labelled target (thrust, C-parameter) or "K-random".
     """
     return np.stack([np.load(paths(key)["tails"] / target / f"L{key['depth']}_N{N}_s{s}.npy")
                      for s in range(NTK_SAMPLES)])
@@ -529,19 +529,28 @@ def richardson_tails(key, N, target):
 # KRR
 
 
-def load_krr_draws(key):
-    """The saved sets of KRR draws of the key (pipeline.save_krr_draws), one npz per entry of KRR_DRAWS, as a list of
-    dicts: P_array, L_<target> (shape (n_draws, len(P_array))), seconds, replaced (files written from 2026-12-14 on:
-    the degenerate training events each draw replaced), p_max, n_test, n_draws, depth, sb2, normalize."""
-    return [dict(np.load(paths(key)["krr"] / f"L{key['depth']}_P{p_max}_NT{KRR_N_TEST}_gpu.npz"))
-            for p_max, _ in KRR_DRAWS]
+def load_krr_draws(key, target):
+    """The saved sets of KRR draws of the key for one target (pipeline.save_krr_draws), one npz per entry of KRR_DRAWS
+    (keys.krr_file), as a list of dicts: L_<target> (shape (n_draws, len(P_array))), P_array, seconds, replaced (files
+    written from 2026-12-14 on: the degenerate training events each draw replaced), p_max, n_test, n_draws, depth, sb2,
+    normalize. Stops while the key has a KRR file of the layout before 2026-12-16 (keys.old_krr_files;
+    split_krr_layout.py splits them), and on a file without L_<target>.
+
+    Inputs:
+    target: a labelled target (thrust, C-parameter) or "K-random".
+    """
+    old = old_krr_files(key)
+    assert not old, f"{old[0]} and {len(old) - 1} more: KRR files of the layout before 2026-12-16 (split_krr_layout.py)"
+    sets = [dict(np.load(krr_file(key, target, p_max))) for p_max, _ in KRR_DRAWS]
+    assert all("L_" + target in d for d in sets), f"a KRR file of {target} holds no L_{target}"
+    return sets
 
 
 def krr_table(key, target):
     """All the draws' losses in one table, pooling the sets of draws (load_krr_draws).
 
     Inputs:
-    target: "thrust" (the key's labelled target) or "K-random".
+    target: a labelled target (thrust, C-parameter) or "K-random".
 
     Output:
     P_array: the checkpoints P' of the set with the largest p_max.
@@ -553,7 +562,7 @@ def krr_table(key, target):
     Stops: if two sets share a p_max, differ in n_test or depth, have checkpoints that are not the first ones of the
     largest set's, or hold a loss that is not a number.
     """
-    sets = sorted(load_krr_draws(key), key=lambda d: len(d["P_array"]))  # the set with the largest p_max last
+    sets = sorted(load_krr_draws(key, target), key=lambda d: len(d["P_array"]))  # the set with the largest p_max last
     P_array = sets[-1]["P_array"]
     assert len({int(d["p_max"]) for d in sets}) == len(sets), "two sets with the same p_max"
     assert len({(int(d["n_test"]), int(d["depth"])) for d in sets}) == 1, "the sets differ in n_test or depth"
@@ -573,7 +582,7 @@ def KRR_final_loss_fn(key, target):
     """The loss L(P') at each checkpoint P' and its SEM over the draws, pooling the sets of draws that reach P'.
 
     Inputs:
-    target: "thrust" (the key's labelled target) or "K-random".
+    target: a labelled target (thrust, C-parameter) or "K-random".
 
     Output:
     P_array: the checkpoints P' (krr_table).
@@ -594,7 +603,7 @@ def trusted_tail(key, target):
     of trusted_range, cached the same way (_trusted_tails).
 
     Inputs:
-    target: the key's labelled target, or "K-random".
+    target: a labelled target (thrust, C-parameter) or "K-random".
     """
     name = json.dumps(key, sort_keys=True, default=str) + target
     if name not in _trusted_tails:
