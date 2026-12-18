@@ -74,7 +74,7 @@ def plot(key, target, N=N_DEFAULT, mode=raw_mode, ax=None):
     """The Eq. (12) figure of one target (module docstring).
 
     Inputs:
-    target: a labelled target (thrust, C-parameter) or "K-random".
+    target: a labelled target (thrust, C-parameter, sphericity) or "K-random".
     N: the sample size the tail and Eq. (12) come from (one of NTK_SIZES).
     mode: eq12's mode, the (lam, tail) of a sample that stand in for the whole spectrum and tail (eq12.raw_mode).
     ax: the Axes to draw on; made here if None.

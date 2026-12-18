@@ -43,4 +43,43 @@ def c_parameter(events):
     return 1.5 * pair_sum / norms.sum(axis=1) ** 2
 
 
-TARGETS = {"thrust": thrust, "C-parameter": c_parameter}
+# For 3 particles (M = 3, the keys we run now) A = 0 and P = (2/3) S, so A and P are no targets of their own there: the
+# targets use the function sphericity, below.
+#Definitions from https://arxiv.org/pdf/hep-ex/9511011 (appendix: Sphericity S, Aplanarity A, Planarity P).
+def sphericity_aplanarity_planarity(events):
+    """The sphericity S, aplanarity A and planarity P of each event, from the eigenvalues l1 >= l2 >= l3 of the 3 x 3
+    tensor sum_i p_i p_i^T / sum_i |p_i|^2 (the sphericity tensor; its eigenvalues sum to 1).
+
+    Inputs:
+    events: (n, M, 4), rows (E, px, py, pz); p_i is the 3-momentum of particle i.
+
+    Output: a dict of three arrays, shape (n,) each:
+    "sphericity": S = (3/2) (l2 + l3), in [0, 1];
+    "aplanarity": A = (3/2) l3, in [0, 1/2];
+    "planarity": P = l2 - l3 (the source's (2/3) (S - 2 A)), in [0, 1/2].
+    For 3 partons the momenta sum to 0, so they lie in a plane: l3 = 0 up to rounding, A = 0 and P = l2 = (2/3) S.
+    """
+    p = events[..., 1:]  # the 3-momenta p_i, (n, M, 3)
+    tensor = np.einsum("nia,nib->nab", p, p) / (p**2).sum(axis=(1, 2))[:, None, None]  # (n, 3, 3)
+    l3, l2, l1 = np.moveaxis(np.linalg.eigvalsh(tensor), -1, 0)  # eigvalsh gives them in increasing order
+    return {"sphericity": 1.5 * (l2 + l3), "aplanarity": 1.5 * l3, "planarity": l2 - l3}
+
+
+#Definition from https://arxiv.org/pdf/hep-ex/9511011 (appendix: Sphericity S, Aplanarity A, Planarity P).
+def sphericity(events):
+    """The sphericity S of each event: S = (3/2) (l2 + l3), with l1 >= l2 >= l3 the eigenvalues of the 3 x 3 tensor
+    sum_i p_i p_i^T / sum_i |p_i|^2 (the sphericity tensor; its eigenvalues sum to 1).
+
+    Inputs:
+    events: (n, M, 4), rows (E, px, py, pz); p_i is the 3-momentum of particle i.
+
+    Output: S, shape (n,), in [0, 1]: 0 for two back-to-back particles, 1 for an isotropic event (l1 = l2 = l3 = 1/3),
+    at most 3/4 for an event in a plane (l3 = 0), as every 3-particle event is in its centre-of-mass frame.
+    """
+    p = events[..., 1:]  # the 3-momenta p_i, (n, M, 3)
+    tensor = np.einsum("nia,nib->nab", p, p) / (p**2).sum(axis=(1, 2))[:, None, None]  # (n, 3, 3)
+    l3, l2, _ = np.moveaxis(np.linalg.eigvalsh(tensor), -1, 0)  # eigvalsh gives them in increasing order
+    return 1.5 * (l2 + l3)
+
+
+TARGETS = {"thrust": thrust, "C-parameter": c_parameter, "sphericity": sphericity}

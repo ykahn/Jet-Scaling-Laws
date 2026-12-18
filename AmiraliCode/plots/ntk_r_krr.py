@@ -88,7 +88,7 @@ PROCESS = {"Zqq": r"$Z \to q\bar q$", "Zuu": r"$Z \to u\bar u$", "uniform": "uni
 COLOURS = {"N": style.BLUE, "richardson": style.ORANGE, "richardson_small": style.GREEN}  # the estimates at N, and at N_SMALL
 DEVIATION = "#444444"  # the departure figure's deviation curves
 # the colour of each target in the KRR curves, the exponents plot and the overview
-TARGET_COLOURS = {"thrust": style.BLUE, "C-parameter": "#8e44ad", "K-random": style.GREEN}
+TARGET_COLOURS = {"thrust": style.BLUE, "C-parameter": "#8e44ad", "sphericity": "#8c564b", "K-random": style.GREEN}
 EQ12_ALPHA = 0.5  # Eq. (12)'s curves in the overview are drawn this faint (plot_overview's eq12)
 ESTIMATE = {"N": r"$\lambda_k(N)$, $T(k)(N)$", "richardson": r"Richardson: $2x(N) - x(N/2)$"}  # legend entries
 TAIL = r"\sqrt{T(k)}"
@@ -353,7 +353,7 @@ def plot_r(key, target, N=N_DEFAULT, k_range=K_FIT, ax=None):
     range (SEM bands), and the fit line on the Richardson estimate.
 
     Inputs:
-    target: a labelled target (thrust, C-parameter) or "K-random".
+    target: a labelled target (thrust, C-parameter, sphericity) or "K-random".
     N, k_range, ax: as in plot_spectrum.
 
     Output: the figure, and {"r": {target: {"N": (r, over the samples, of the fit), "richardson": ...}}}.
@@ -393,7 +393,7 @@ def plot_r_departure(key, target):
     use the spectrum's. Output: the figure.
 
     Inputs:
-    target: a labelled target (thrust, C-parameter) or "K-random".
+    target: a labelled target (thrust, C-parameter, sphericity) or "K-random".
     """
     small, big = f"{N_SMALL // 1000}k", f"{N_BIG // 1000}k"
     est = dict(tail_estimates(key, N_BIG, target),
@@ -487,7 +487,7 @@ def plot_krr(key, p_range=P_FIT, targets=None, ax=None, eq12=None):
 
     Inputs:
     p_range: the fit window (P_min, P_max) of gamma.
-    targets: names in KRR_TARGETS (thrust, C-parameter, K-random); None for the ones whose draws are saved
+    targets: names in KRR_TARGETS (thrust, C-parameter, sphericity, K-random); None for the ones whose draws are saved
         (krr_targets).
     ax: the Axes to draw on; made here if None.
     eq12: None, or the Cengiz Eqn curve per target, {target: (Ps, E, band)}: Eq. (12)'s prediction E(P) at the
@@ -605,7 +605,7 @@ def plot_overview(key, targets=None, N=N_DEFAULT, k_range=K_FIT, p_range=P_FIT, 
     The title is the setting's two lines only (Amir, 2026-12-15).
 
     Inputs:
-    targets: names in KRR_TARGETS (thrust, C-parameter, K-random); None for the ones whose KRR draws are saved
+    targets: names in KRR_TARGETS (thrust, C-parameter, sphericity, K-random); None for the ones whose KRR draws are saved
         (krr_targets).
     N: the sample size of the spectra and the tails (one of NTK_SIZES).
     k_range, p_range: the fit windows of alpha and r (ranks), and of gamma (training sizes).

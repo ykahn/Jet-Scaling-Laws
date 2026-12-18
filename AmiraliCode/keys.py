@@ -20,7 +20,7 @@ rows are neither standardized nor normalized again). A Gaussian has no events, f
 of the study are the globals below, the same for every key.
 
 The targets are not part of the key: a run asks for any of KRR_TARGETS (pipeline.py, --targets), the labelled targets
-of targets.TARGETS (thrust, C-parameter: a function of each event, saved as labels) and K-random (defined by the kernel
+of targets.TARGETS (thrust, C-parameter, sphericity: a function of each event, saved as labels) and K-random (defined by the kernel
 alone, no labels). A labelled target needs a fixed M (a shower key's events have no labels) and real events (a Gaussian
 key's rows have none). Each target has its own folder in each stage that depends on it (paths).
 
@@ -53,7 +53,7 @@ NTK_SIZES, NTK_SAMPLES = (100_000, 30_000, 10_000, 3_000, 1_000), 10  # NTK samp
 KRR_DRAWS = ((10_000, 2000), (100_000, 200))  # KRR: (p_max, number of draws) per set
 KRR_N_TEST = 10_000  # test events per draw
 KRR_TARGETS = tuple(TARGETS) + ("K-random",)  # the targets a run can ask for: the labelled ones, then K-random
-DEFAULT_TARGETS = ("thrust", "K-random")  # the targets of a run that names none (run_all, --targets)
+DEFAULT_TARGETS = ("thrust", "C-parameter", "sphericity", "K-random")  # the targets of a run that names none (run_all, --targets)
 OLD_KRR_FOLDERS = ("thrust", "none")  # the KRR folders of the layout before 2026-12-16 (old_krr_files)
 EVENTS_PER_SEED = 100_000  # Pythia events per seed file
 STEPS = ("events", "features", "targets", "spectra", "krr", "cov", "plots")  # run_all's default steps (pipeline.py)
@@ -93,12 +93,12 @@ def kernel_name(key):
 
 def paths(key):
     """The key's folders, one per stage, each named by the key fields that stage depends on: a dict of Paths. The
-    stages that depend on a target hold one subfolder per target, named by it (thrust/, C-parameter/, K-random/).
+    stages that depend on a target hold one subfolder per target, named by it (thrust/, C-parameter/, sphericity/, K-random/).
 
     Output:
     events: seed<k>.npz, the Pythia events.
     features: seed<k>.npy, the features (EFPs or Q-vectors) of the M-particle snapshot of seed file k, one row per event.
-    targets: <target>/seed<k>.npy, a labelled target of the same rows (thrust/, C-parameter/).
+    targets: <target>/seed<k>.npy, a labelled target of the same rows (thrust/, C-parameter/, sphericity/).
     spectra (ends in <kernel_name>): L<depth>_N<n>_s<s>.npy, all n eigenvalues of K / n of the matrix of n events
         (sample s, n = N, or its half, n = N/2), largest first.
     tails (ends in <kernel_name>): <target>/L<depth>_N<n>_s<s>.npy, the target's tail T(1), ..., T(n).
@@ -256,7 +256,7 @@ def standardization(key, labelled=()):
     mean there.
 
     Inputs:
-    labelled: the labelled targets whose means are wanted, names in targets.TARGETS (thrust, C-parameter); () for none.
+    labelled: the labelled targets whose means are wanted, names in targets.TARGETS (thrust, C-parameter, sphericity); () for none.
 
     Output:
     mean, sd: standardizer's, over the N_STD standardization rows of the features.

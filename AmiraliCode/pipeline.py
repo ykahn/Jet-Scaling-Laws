@@ -7,8 +7,9 @@ imports cupy and a GPU job never imports pythia8mc.
 
 Command line (jobs/*.sbatch): python pipeline.py --steps spectra --process Zqq --ecm 91.188 --alpha-s 0.1365
 --alpha-s-running --massless --M 3 --features efpV3D20 --depth 4 --normalize none --sb2 0.1 [--gauss m|full]
-[--targets thrust C-parameter K-random] [--workers 64] [--part i n]; the spectra step makes the spectra and the tails.
---targets names the targets of the run, any of KRR_TARGETS (DEFAULT_TARGETS, thrust and K-random, if absent): the
+[--targets thrust C-parameter sphericity K-random] [--workers 64] [--part i n]; the spectra step makes the spectra and
+the tails.
+--targets names the targets of the run, any of KRR_TARGETS (DEFAULT_TARGETS, all of them, if absent): the
 targets step makes the labels of the labelled ones, and the spectra and krr steps the tails and the KRR losses of each,
 all of them from one eigensolve per sample and one Cholesky factorization per draw. Each target's files go into its
 own folder (keys.paths); a file that exists is never rewritten. The runs from 2026-12-13 on ask for K-random only
@@ -50,7 +51,7 @@ def run_all(key, steps=STEPS, workers=1, part=(0, 1), targets=DEFAULT_TARGETS):
     part: (i, n): the features and targets steps do seed files i, i + n, i + 2n, ... only, and the spectra step the
         sample pairs i, i + n, ... of the list (N, s) over NTK_SIZES then NTK_SAMPLES (a job array's share).
     targets: the targets of the run, of KRR_TARGETS: the targets step makes the labels of the labelled ones (those of
-        targets.TARGETS: thrust, C-parameter), the spectra and krr steps the tails and the KRR losses of each, and the
+        targets.TARGETS: thrust, C-parameter, sphericity), the spectra and krr steps the tails and the KRR losses of each, and the
         clean step waits for all their files.
     """
     gaussian = key["gauss"] is not None
@@ -300,7 +301,7 @@ def make_targets(key, labelled, workers=1, part=(0, 1)):
     paths(key)["targets"], aligned with the feature rows.
 
     Inputs:
-    labelled: the labelled targets, names in targets.TARGETS (thrust, C-parameter).
+    labelled: the labelled targets, names in targets.TARGETS (thrust, C-parameter, sphericity).
     workers, part: as make_features.
 
     Stops for a key whose rows carry no labels (labelled_targets).

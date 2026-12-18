@@ -6,7 +6,7 @@ training events, L's top-left P' x P' block is the Cholesky factor of K_P', so o
 with W = L^{-1} k(x) and z = L^{-1} y, f_P'(x) = sum_{a < P'} W_a(x) z_a.
 
 A test event x_i has, at each P', a squared error for each target (keys.py): for a labelled target (thrust,
-C-parameter) e^2 = (f_P'(x_i) - y_i)^2, with f fitted to that target's labels; for the K-random target (random functions
+C-parameter, sphericity) e^2 = (f_P'(x_i) - y_i)^2, with f fitted to that target's labels; for the K-random target (random functions
 f with <f(x) f(x')> = K(x, x'), averaged over them) e^2 = K(x_i, x_i) - sum_{a < P'} W_a(x_i)^2, the squared distance
 from x_i's kernel feature vector to the span of the first P' training events' vectors. The loss L(P') is the mean of e^2
 over the test events, and its SEM over them is the standard error of that mean. (L names both the Cholesky factor and
@@ -53,7 +53,7 @@ def krr_gpu(X_train, Y_train, X_test, Y_test, depth=4, sb2=SB2, targets=("thrust
     X_test: the n test events, the same way, (n, n0); none may also be a training event.
     Y_test: their centred labels, a dict target -> (n,), likewise.
     depth, sb2: the number of hidden layers and the bias variance (ntk_gpu).
-    targets: any of the labelled targets (thrust, C-parameter: the keys of Y_train) and "K-random" (KRR_TARGETS in
+    targets: any of the labelled targets (thrust, C-parameter, sphericity: the keys of Y_train) and "K-random" (KRR_TARGETS in
         keys.py), all from the one Cholesky factorization.
     panel_width: the columns per panel of the Cholesky factor (kernel_panels_gpu); memory and speed, not results.
     chunk: the test events whose errors are computed at once; memory, not results.
@@ -254,7 +254,7 @@ def test_errors_gpu(L_panels, X_train, X_test, P_array, targets, z=None, y_test=
     X_train: the P training events given to cholesky_train_gpu, in the same order (cupy, standardized).
     X_test: the n test events (cupy, standardized); none may also be a training event.
     P_array: the training sizes P', increasing, at most P (checkpoints); the fit at P' uses the first P' events.
-    targets: a tuple of target names (keys.py): the labelled ones (thrust, C-parameter), in the order of the columns of
+    targets: a tuple of target names (keys.py): the labelled ones (thrust, C-parameter, sphericity), in the order of the columns of
         z and y_test, and/or "K-random".
     z: train_labels_gpu's z = L^{-1} y_train, (P, m), column j for the j-th labelled target of `targets`; None if
         there is none.

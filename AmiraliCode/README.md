@@ -4,8 +4,8 @@ NTK spectra and kernel-regression learning curves of jet events. One function do
 `run_all(key, targets=...)` in `pipeline.py`, with `key` a dict of the physics choices (`keys.py`): the process, energy,
 alpha_s and quark masses of the Pythia events, M, the feature set, the network's depth, whether the standardized
 feature vectors are normalized (`normalize`: none, 1 or sqrt(n0)) and its bias variance (`sb2`). The targets are not
-part of the key: a run computes any of thrust, C-parameter (labelled targets, `targets.py`) and K-random (`--targets`;
-thrust and K-random by default), all of them from one eigensolve per sample and one Cholesky factorization per KRR
+part of the key: a run computes any of thrust, C-parameter, sphericity (labelled targets, `targets.py`) and K-random
+(`--targets`; all four by default), all of them from one eigensolve per sample and one Cholesky factorization per KRR
 draw, each into its own folder. Everything else is what it calls.
 
 ## The call tree
@@ -18,7 +18,7 @@ run_all(key)                                          pipeline.py
 │  └─ features_of_seed → EFP_Vvertex_features_generation.efps_chunked → efps → graphs, measure   (V = 3: EFP_3vertex_...)
 │                       Q<nq>: qvectors.qvectors → q_vector_features.qvec_one
 ├─ make_targets(key, labelled)                        one label file per seed file and labelled target
-│  └─ targets_of_seed → targets.TARGETS[target]       thrust, c_parameter → targets/<target>/
+│  └─ targets_of_seed → targets.TARGETS[target]       thrust, c_parameter, sphericity → targets/<target>/
 ├─ save_spectra(key, N, s)                            the sample and its half, standardized (keys.standardized_rows)
 │  ├─ spectrum.reduce_gpu(X)                          one dense reduction per matrix
 │  │  ├─ ntk_gpu.kernel_full_gpu → ntk_gpu            K(x_i, x_j) on the GPU: K's lower triangle, n × n in memory
@@ -62,7 +62,7 @@ KRR_final_loss_fn (L(P') and its SEM over the draws).
 | `EFP_Vvertex_features_generation.py` | the EFPs of multigraphs with at most V vertices and D edges, optionally without the graphs that cannot be M-coloured; V = 3 is passed to `EFP_3vertex_features_generation.py` |
 | `qvectors.py` | the feature set `Q<nq>` (any nq): `qvectors`, the Q-vectors of a set of M-particle events, the columns that are 0 for every M-particle event dropped (`first_column`) |
 | `q_vector_features.py` | Steven's `qvec_one` (the Q-vector of one event: nq quantiles of the energy-weighted distribution of the angles between its particles) and `qvec` (several events), taken from `StevensCode/Make_Features.ipynb` |
-| `targets.py` | the labelled targets: `thrust`, `c_parameter` (Eq. (10) of arXiv:1411.6633, for massive partons), `TARGETS` |
+| `targets.py` | the labelled targets: `thrust`, `c_parameter` (Eq. (10) of arXiv:1411.6633, for massive partons), `sphericity` (arXiv:hep-ex/9511011; `sphericity_aplanarity_planarity` gives aplanarity and planarity too), `TARGETS` |
 | `split_krr_layout.py` | splits the KRR files of the layout before 2026-12-16 (every target in one file, in the folder of the key's old `target` field) into one file per target (`--yes` to act; a dry run without it) |
 | `ETC/LEGACY_ntk_cpu.py`, `ETC/LEGACY_krr_cpu.py` | the CPU NTK, spectrum and KRR on the old event layout; nothing live imports them (`ntk_gpu` = `ntk` bit for bit; the GPU KRR = the CPU KRR to rounding) |
 | `ETC/LEGACY_spectrum_krylov.py` | the block-Krylov top-N/30 spectrum, the CPU full spectrum and the tails from eigenvectors, with their pipeline steps, as they ran until 2026-12-12; a record, not imported by anything |
@@ -76,7 +76,7 @@ KRR_final_loss_fn (L(P') and its SEM over the draws).
 | `notebooks/NTK-r-KRR.ipynb` | the same figures for a list of keys, with fit windows chosen live, and a table of the exponents |
 
 A job: `python pipeline.py --steps spectra --process Zqq --ecm 91.188 --alpha-s 0.1365 --alpha-s-running --massive --M 3
---features efpV3D20 --depth 4 --normalize none --sb2 0.1 --targets thrust C-parameter K-random`. A CPU job never imports cupy, and a GPU job never imports Pythia: the GPU modules and
+--features efpV3D20 --depth 4 --normalize none --sb2 0.1 --targets thrust C-parameter sphericity K-random`. A CPU job never imports cupy, and a GPU job never imports Pythia: the GPU modules and
 Pythia are imported inside the steps that need them.
 
 ## The data
@@ -93,10 +93,10 @@ scaled to that norm (`keys.normalize_rows`) before the kernel sees it.
 ```
 events/<ev>/seed<k>.npz                        the Pythia events: the final state, and the snapshots with at most SNAPSHOT_MAX = 12 partons
 features/<ev>/M3/efpV3D20/seed<k>.npy          (events at M, 337) for efpV3D20
-targets/<ev>/M3/thrust/seed<k>.npy, C-parameter/…   (events at M,)
+targets/<ev>/M3/thrust/seed<k>.npy, C-parameter/…, sphericity/…   (events at M,)
 spectra/<ev>/M3/efpV3D20/std_sb0.1/L4_N<n>_s<s>.npy    all n eigenvalues of K / n of sample s with n events, largest first
-tails/<ev>/M3/efpV3D20/std_sb0.1/thrust/…, C-parameter/…, K-random/…  T(1), …, T(n)
-krr/<ev>/M3/efpV3D20/std_sb0.1/thrust/L4_P<p_max>_NT<n_test>_gpu.npz, C-parameter/…, K-random/…
+tails/<ev>/M3/efpV3D20/std_sb0.1/thrust/…, C-parameter/…, sphericity/…, K-random/…  T(1), …, T(n)
+krr/<ev>/M3/efpV3D20/std_sb0.1/thrust/L4_P<p_max>_NT<n_test>_gpu.npz, C-parameter/…, sphericity/…, K-random/…
 ```
 
 The figures: `plots/pdf/NTK-r-KRR/<ev>/M3_efpV3D20_std_sb0.1_L4/` (the PNGs under `plots/png/`) with `NTK/{departure,spectrum,local_alpha,spectrum_and_local_alpha,spectrum_fit,alpha_r_table}`, `r/<target>/{r_plot,r_local}`, `KRR/{krr,local_gamma}`, `exponents/{local_exponents,summary_table}` and `misc/uncertainties`.

@@ -17,9 +17,9 @@
 #   --spectra-time T [1:30:00]  --spectra-mem M [32G]  --spectra-array A [0-9]  (the tasks: 3,7 to redo two)
 #   --krr-time T [3:00:00]  --krr-mem M [32G]
 #   --cpus N [8]               cores of each GPU job (K-random only needs 1; 16 with a labelled target's dstemr)
-#   --targets "T ..." [K-random]   the targets of the run, any of thrust, C-parameter and K-random ("thrust C-parameter
-#                              K-random" for all three): the labels of the labelled ones, and the tails and the KRR
-#                              losses of each
+#   --targets "T ..." [K-random]   the targets of the run, any of thrust, C-parameter, sphericity and K-random
+#                              ("thrust C-parameter sphericity K-random" for all four): the labels of the labelled
+#                              ones, and the tails and the KRR losses of each
 #   --tag NAME                 appended to the job names (the log files are named after them)
 #   --sbatch "OPTS"            extra sbatch options for every job of the chain (--exclude=fc10611, ...)
 # Prints one line: events=<ID or -> features=<ID> spectra=<ID> krr=<ID> clean=<ID> (events=<ID> alone with --events-only).

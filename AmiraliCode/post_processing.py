@@ -233,7 +233,7 @@ def deff_fit(key, target="K-random", p_range=DEFF_P_RANGE):
     uncertainties carried through, max(u_samples, u_fit) / gamma^2.
 
     Inputs:
-    target: a labelled target (thrust, C-parameter) or "K-random".
+    target: a labelled target (thrust, C-parameter, sphericity) or "K-random".
     p_range: the fit window (P_min, P_max) in training sizes P'.
     """
     P, table = krr_table(key, target)
@@ -456,7 +456,7 @@ def tail_departure(key, target):
     modes k = 1, ..., N_SMALL / 2, as spectrum_departure for the spectrum.
 
     Inputs:
-    target: a labelled target (thrust, C-parameter) or "K-random".
+    target: a labelled target (thrust, C-parameter, sphericity) or "K-random".
     """
     n = N_SMALL // 2
     return deviation(richardson_tails(key, N_SMALL, target), richardson_tails(key, N_BIG, target)[:, :n],
@@ -470,7 +470,7 @@ def r_departure(key, target):
     over the samples and u_fit).
 
     Inputs:
-    target: a labelled target (thrust, C-parameter) or "K-random".
+    target: a labelled target (thrust, C-parameter, sphericity) or "K-random".
     """
     ks = window_centres(N_SMALL // 2)
     r_small, f_small = local_r_samples(richardson_samples(key, N_SMALL), richardson_tails(key, N_SMALL, target), ks)
@@ -514,7 +514,7 @@ def load_tails(key, N, target):
 
     Inputs:
     N: the sample size or a half's size (files named by their own n).
-    target: a labelled target (thrust, C-parameter) or "K-random".
+    target: a labelled target (thrust, C-parameter, sphericity) or "K-random".
     """
     return np.stack([np.load(paths(key)["tails"] / target / f"L{key['depth']}_N{N}_s{s}.npy")
                      for s in range(NTK_SAMPLES)])
@@ -537,7 +537,7 @@ def load_krr_draws(key, target):
     split_krr_layout.py splits them), and on a file without L_<target>.
 
     Inputs:
-    target: a labelled target (thrust, C-parameter) or "K-random".
+    target: a labelled target (thrust, C-parameter, sphericity) or "K-random".
     """
     old = old_krr_files(key)
     assert not old, f"{old[0]} and {len(old) - 1} more: KRR files of the layout before 2026-12-16 (split_krr_layout.py)"
@@ -550,7 +550,7 @@ def krr_table(key, target):
     """All the draws' losses in one table, pooling the sets of draws (load_krr_draws).
 
     Inputs:
-    target: a labelled target (thrust, C-parameter) or "K-random".
+    target: a labelled target (thrust, C-parameter, sphericity) or "K-random".
 
     Output:
     P_array: the checkpoints P' of the set with the largest p_max.
@@ -582,7 +582,7 @@ def KRR_final_loss_fn(key, target):
     """The loss L(P') at each checkpoint P' and its SEM over the draws, pooling the sets of draws that reach P'.
 
     Inputs:
-    target: a labelled target (thrust, C-parameter) or "K-random".
+    target: a labelled target (thrust, C-parameter, sphericity) or "K-random".
 
     Output:
     P_array: the checkpoints P' (krr_table).
@@ -603,7 +603,7 @@ def trusted_tail(key, target):
     of trusted_range, cached the same way (_trusted_tails).
 
     Inputs:
-    target: a labelled target (thrust, C-parameter) or "K-random".
+    target: a labelled target (thrust, C-parameter, sphericity) or "K-random".
     """
     name = json.dumps(key, sort_keys=True, default=str) + target
     if name not in _trusted_tails:
