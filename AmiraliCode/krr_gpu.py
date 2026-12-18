@@ -24,7 +24,7 @@ import numpy as np
 from cupy_backends.cuda.libs import cublas, cusolver
 from cupyx.scipy.linalg import solve_triangular
 
-from ntk_gpu import EPS, SB2, kernel_panels_gpu, ntk_diag, ntk_gpu
+from ntk_gpu import EPS, SB2, kernel_panels_gpu, ntk_diag, ntk_gpu, to_gpu
 
 NEGATIVE_TOL = 1e-6  # a K-random e^2 above -NEGATIVE_TOL K(x, x) is rounding, set to 0 (test_errors_gpu)
 
@@ -73,7 +73,7 @@ def krr_gpu(X_train, Y_train, X_test, Y_test, depth=4, sb2=SB2, targets=("thrust
     labelled = [t for t in targets if t != "K-random"]  # the targets with labels, each fitted to its own
     assert all(t in (Y_train or {}) and t in (Y_test or {}) for t in labelled), f"labels missing for {labelled}"
     # copied to the GPU, which computes the kernel; the labels stay numpy arrays (the functions below copy them over)
-    X_train, X_test = cp.asarray(X_train, dtype=np.float64), cp.asarray(X_test, dtype=np.float64)
+    X_train, X_test = to_gpu(X_train), to_gpu(X_test)  # in blocks: a one-piece copy pins twice X's size in host memory
     L_panels, rho = cholesky_train_gpu(X_train, depth, sb2, panel_width)
     # Z = L^{-1} Y, one column per labelled target, and y_test, the test labels in the same columns
     Z = train_labels_gpu(L_panels, np.column_stack([Y_train[t] for t in labelled]), panel_width) if labelled else None

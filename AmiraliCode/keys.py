@@ -57,6 +57,11 @@ DEFAULT_TARGETS = ("thrust", "C-parameter", "sphericity", "K-random")  # the tar
 OLD_KRR_FOLDERS = ("thrust", "none")  # the KRR folders of the layout before 2026-12-16 (old_krr_files)
 EVENTS_PER_SEED = 100_000  # Pythia events per seed file
 STEPS = ("events", "features", "targets", "spectra", "krr", "cov", "plots")  # run_all's default steps (pipeline.py)
+QVEC_STORED_MAX = 2048  # a Q-vector set Q<nq> with more quantiles is not stored: its rows are computed from the events when
+# read (computed_qvec, feature_rows); at M = 3 the row table's Q8192 would fill 1.4 TB and its Q32768 5.7 TB
+QVEC_PIECE = 5000  # events per worker task at most when Q-vector rows are computed (feature_rows); fewer when the
+# rows are too few to give every worker a piece of that size
+STD_BLOCK = 50_000  # rows per block when the standardization rows are too large to hold at once (standardization)
 
 KEY_FIELDS = ("process", "ecm", "alpha_s", "alpha_s_running", "massless", "M", "features", "depth", "normalize", "sb2",
               "gauss")
@@ -216,6 +221,13 @@ def seed_files(folder, suffix, allow_gap=False):
     return run
 
 
+def computed_qvec(key):
+    """nq if the key's features are a Q-vector set computed from the events when read (Q<nq>, nq > QVEC_STORED_MAX),
+    else None."""
+    m = re.fullmatch(r"Q(\d+)", key["features"])
+    return int(m[1]) if m and int(m[1]) > QVEC_STORED_MAX else None
+
+
 @lru_cache(maxsize=None)
 def _file_rows(folder):
     """For the .npy files of folder in seed order: the files, and the row of the table where each starts and ends."""
@@ -243,10 +255,101 @@ def read_rows(folder, rows):
     return np.concatenate(pieces)
 
 
+@lru_cache(maxsize=None)
+def _event_rows(folder, M):
+    """For the event seed files of folder in seed order (up to the first gap): the files, and the row of the table
+    where each starts and ends; a file's rows are its events with an M-particle snapshot, in order, as the features
+    step stores them."""
+    files = seed_files(Path(folder), "npz", allow_gap=True)
+    lengths = []
+    for f in files:
+        with np.load(f) as z:
+            lengths.append(len(z[f"snap{M - 2}_event"]))
+    ends = np.cumsum(lengths)
+    return files, ends - lengths, ends
+
+
+_QVEC_POOL = []  # the worker processes of feature_rows, started at its first call that needs them and kept
+
+
+def feature_rows(key, rows):
+    """The features of the table's rows in the slice `rows`: an array (len(rows), n0).
+
+    Inputs:
+    key: the event type; for a Q-vector set computed when read (computed_qvec), its events must exist.
+    rows: a slice of the row table.
+
+    Output: read_rows of paths(key)["features"]; for a computed Q-vector set, the Q-vectors (qvectors.qvectors, with
+    Steven's qvec_one) of the rows' events, the M-particle snapshot of each seed file in order: the rows the features
+    step would store, float32 as stored ones.
+
+    Method: the events of the rows are read in this process and cut into one piece per worker process (QVEC_PIECE
+    events at most), whose Q-vectors are computed in the workers, one per core the job holds. The workers are started
+    fresh ("spawn"), not forked: the KRR step calls this from a reading thread while its main thread drives the GPU,
+    and a forked copy of such a process can hang. A spawned worker imports the script that was started (as
+    __mp_main__): a script that reads a computed key's rows must keep its work under `if __name__ == "__main__":`
+    (pipeline.py does), or every worker runs it again and the pool breaks.
+    """
+    nq = computed_qvec(key)
+    if nq is None:
+        return read_rows(paths(key)["features"], rows)
+    from qvectors import qvectors
+
+    M = key["M"]
+    assert M != "shower", "Q-vectors are made for a fixed M only"
+    files, starts, ends = _event_rows(str(paths(key)["events"]), M)
+    assert files, f"no event seed files in {paths(key)['events']}: run the events step first"
+    assert rows.stop <= ends[-1], f"{paths(key)['events']} holds {ends[-1]} rows at M = {M}, {rows.stop} needed"
+    events = []
+    for f, start, end in zip(files, starts, ends):
+        if end <= rows.start or start >= rows.stop:
+            continue
+        a, b = max(rows.start, start) - start, min(rows.stop, end) - start  # the part of this file in rows
+        with np.load(f) as z:
+            events.append(z[f"snap{M - 2}_p"][a:b])
+    events = np.concatenate(events)
+    if len(events) <= QVEC_PIECE:
+        return qvectors(events, nq, M)
+    workers = len(os.sched_getaffinity(0))  # the cores the job holds
+    if not _QVEC_POOL:
+        import multiprocessing
+        from concurrent.futures import ProcessPoolExecutor
+
+        _QVEC_POOL.append(ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("spawn")))
+    size = min(QVEC_PIECE, -(-len(events) // workers))  # -(-a // b): a / b rounded up
+    pieces = [events[i : i + size] for i in range(0, len(events), size)]
+    return np.concatenate(list(_QVEC_POOL[0].map(qvectors, pieces, [nq] * len(pieces), [M] * len(pieces))))
+
+
 def standardizer(X_std):
     """Each column's mean and standard deviation over the rows of X_std: two arrays (n0,), computed in float64 whatever
     the rows' type (Q-vector files are float32). Stops on a constant column."""
     mean, sd = X_std.mean(axis=0, dtype=np.float64), X_std.std(axis=0, dtype=np.float64)
+    assert (sd > 1e-12 * np.abs(mean)).all(), "constant column"
+    return mean, sd
+
+
+def standardizer_blocks(blocks):
+    """standardizer's mean and sd of a set of rows given as blocks of rows (an iterable of arrays (k, n0)), for a set
+    too large to hold at once: two float64 arrays (n0,). Stops on a constant column.
+
+    Method: each block's mean and sum of squared deviations from it, merged into those of the blocks before it
+    (Chan, Golub and LeVeque's update: with n rows so far of mean m and sum S, a block of k rows of mean mu and sum s
+    gives n + k rows of mean m + (mu - m) k / (n + k) and sum S + s + (mu - m)^2 n k / (n + k)); sd = sqrt(S / rows),
+    as numpy's std. It agrees with standardizer on the same rows within rounding, not bit for bit."""
+    n = 0
+    for X in blocks:
+        k = len(X)
+        mu = X.mean(axis=0, dtype=np.float64)
+        s = ((X - mu) ** 2).sum(axis=0)  # X - mu is float64 (mu is), whatever X's type
+        if n == 0:
+            mean, S = mu, s
+        else:
+            delta = mu - mean
+            mean = mean + delta * (k / (n + k))
+            S = S + s + delta**2 * (n * k / (n + k))
+        n += k
+    sd = np.sqrt(S / n)
     assert (sd > 1e-12 * np.abs(mean)).all(), "constant column"
     return mean, sd
 
@@ -259,7 +362,8 @@ def standardization(key, labelled=()):
     labelled: the labelled targets whose means are wanted, names in targets.TARGETS (thrust, C-parameter, sphericity); () for none.
 
     Output:
-    mean, sd: standardizer's, over the N_STD standardization rows of the features.
+    mean, sd: standardizer's, over the N_STD standardization rows of the features (standardizer_blocks', block by
+        block, for a Q-vector set computed when read: its N_STD rows would not fit in memory, 87 GB at Q32768).
     y_means: {target: its mean over the same rows}, one entry per target in labelled.
     For a Gaussian key, whose rows are drawn, None, None and {}; it stops if labelled targets are asked for, since its
     rows carry no labels.
@@ -268,7 +372,11 @@ def standardization(key, labelled=()):
         assert not labelled, f"a Gaussian key's rows carry no labels: no {labelled}"
         return None, None, {}
     p, std = paths(key), slice(layout()["std_start"], layout()["std_start"] + N_STD)
-    mean, sd = standardizer(read_rows(p["features"], std))
+    if computed_qvec(key) is None:
+        mean, sd = standardizer(read_rows(p["features"], std))
+    else:
+        mean, sd = standardizer_blocks(feature_rows(key, slice(a, min(a + STD_BLOCK, std.stop)))
+                                       for a in range(std.start, std.stop, STD_BLOCK))
     return mean, sd, {t: read_rows(p["targets"] / t, std).mean() for t in labelled}
 
 
@@ -301,7 +409,7 @@ def standardized_rows(key, rows, mean, sd, y_means):
         assert not y_means, "a Gaussian key's rows carry no labels"
         return gaussian_rows(key, rows), {}
     p = paths(key)
-    X = normalize_rows((read_rows(p["features"], rows) - mean) / sd, key["normalize"])
+    X = normalize_rows((feature_rows(key, rows) - mean) / sd, key["normalize"])
     return X, {t: read_rows(p["targets"] / t, rows) - y_mean for t, y_mean in y_means.items()}
 
 

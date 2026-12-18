@@ -25,13 +25,14 @@ from pathlib import Path
 import numpy as np
 
 from keys import (DEFAULT_TARGETS, EVENTS_PER_SEED, KRR_DRAWS, KRR_N_TEST, KRR_TARGETS, N_STD, NTK_SAMPLES, NTK_SIZES,
-                  STEPS, draw_slices, key_from_args, key_of, krr_file, layout, old_krr_files, paths, sample_slices,
-                  save_atomic, seed_files, seed_number, standardization, standardized_rows, zqq_key)
+                  STEPS, computed_qvec, draw_slices, key_from_args, key_of, krr_file, layout, old_krr_files, paths,
+                  sample_slices, save_atomic, seed_files, seed_number, standardization, standardized_rows, zqq_key)
 
 HIST_SEEDS = 10  # seed files of the Z shower whose final multiplicities a uniform shower draws from (1e6 showers)
 MAX_REPLACED = 64  # degenerate training events replaced per KRR draw at most (save_krr_draws); more means something else is wrong
 SHOWER_MIN_M = 3  # a shower key's rows are the final states with at least this many partons: a shower without an
 # emission is the same back-to-back point for every event, and repeated rows make the kernel matrix singular
+TRACE_ROWS = 10_000  # rows per GPU call when the spectra step sums K(x, x) (save_spectra)
 STALE_SECONDS = 3600  # a part file (keys.save_atomic) older than this was left by a killed job: deleted
 from targets import TARGETS
 
@@ -241,7 +242,13 @@ def make_features(key, workers=1, part=(0, 1)):
     Inputs:
     workers: seed files done at once, one process each.
     part: (i, n): only the seed files i, i + n, ... (counting from 0), for a job array.
+
+    A Q-vector set computed when read (keys.computed_qvec: Q<nq> with nq > keys.QVEC_STORED_MAX) is not stored: nothing
+    to do.
     """
+    if computed_qvec(key) is not None:
+        print(f"{key['features']}: computed from the events when read (keys.feature_rows), not stored")
+        return
     p = paths(key)
     files = files_for_rows(seed_files(p["events"], "npz", allow_gap=True), key["M"], layout()["end"])
     p["features"].mkdir(parents=True, exist_ok=True)
@@ -402,7 +409,9 @@ def save_spectra(key, N, s, targets=DEFAULT_TARGETS, std=None):
         need = {t: y_means[t] for t in missing if t in labelled}  # the labelled targets whose tails this matrix lacks
         X, Y = standardized_rows(key, rows, mean, sd, need)  # each target's labels centred already
         start = time.perf_counter()
-        trace = float(ntk_diag(cp.asarray(X), key["depth"], sb2=key["sb2"]).mean())  # mean K(x, x) = sum of the eigenvalues of K / n
+        # mean K(x, x) = sum of the eigenvalues of K / n, TRACE_ROWS rows at a time (X may be too large for the GPU)
+        trace = sum(float(ntk_diag(cp.asarray(X[i : i + TRACE_ROWS]), key["depth"], sb2=key["sb2"]).sum())
+                    for i in range(0, n, TRACE_ROWS)) / n
         d, e, K, tau = reduce_gpu(X, key["depth"], key["sb2"])
         del X
         lam = all_eigenvalues(d, e) / n

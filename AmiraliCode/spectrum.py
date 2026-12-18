@@ -22,6 +22,7 @@ import numpy as np
 _LOWER = 0  # CUBLAS_FILL_MODE_LOWER: the lower triangle of K is the one sytrd reads
 CANARY = -1.2345678912345e301  # fills the guard after sytrd's workspace; the guard must be unchanged afterwards
 GUARD = 40_000_000  # doubles of guard (320 MB)
+X_ON_GPU_MAX = 2**31  # bytes: features larger than this (as float64) stay on the host while K is built (reduce_gpu)
 
 
 # The spectrum
@@ -48,16 +49,21 @@ def reduce_gpu(F, depth=4, sb2=0.1):
     """The tridiagonal form of the NTK matrix of the n events F: ntk_gpu.kernel_full_gpu, then sytrd_gpu.
 
     Inputs:
-    F, depth, sb2: as in spectrum_gpu.
+    F, depth, sb2: as in spectrum_gpu. F larger than X_ON_GPU_MAX as float64 stays on the host, and kernel_full_gpu
+        copies it to the GPU a block at a time: beside K (8 n^2 bytes, 75 GiB at n = 1e5) the GPU has no room for, e.g.,
+        the 16 GiB of 1e5 Q32768 rows. The entries of K are the same either way.
 
     Output:
     d, e: T's diagonal and off-diagonal (sytrd_gpu).
     reflectors, tau: Q's reflectors (the n x n cupy array that held K) and their scale factors (sytrd_gpu).
     """
     import cupy as cp
-    from ntk_gpu import kernel_full_gpu
+    from ntk_gpu import kernel_full_gpu, to_gpu
 
-    K = kernel_full_gpu(cp.asarray(F, dtype=np.float64), depth, sb2)
+    on_gpu = isinstance(F, cp.ndarray) or 8 * np.size(F) <= X_ON_GPU_MAX
+    K = kernel_full_gpu(to_gpu(F) if on_gpu else np.asarray(F, dtype=np.float64), depth, sb2)
+    cp.get_default_memory_pool().free_all_blocks()  # the blocks of the build, so that sytrd's workspace fits beside K
+    cp.get_default_pinned_memory_pool().free_all_blocks()  # the host buffers of the block copies (ntk_gpu.to_gpu)
     d, e, tau = sytrd_gpu(K)
     return d, e, K, tau
 

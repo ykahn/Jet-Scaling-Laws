@@ -121,11 +121,28 @@ def kernel_panels_gpu(X, depth=4, sb2=SB2, panel_width=2048, rows=8192):
     return K_panels
 
 
+def to_gpu(X, rows=8192):
+    """X as a float64 cupy array: X itself for a float64 cupy array; for a numpy array, a copy made `rows` rows at a
+    time, the same values.
+
+    Why in blocks: cupy copies a numpy array through a pinned (page-locked) host buffer of the array's size rounded up
+    to a power of 2, and its pool keeps that buffer for the rest of the process. In one piece, the 16 GiB of 1e5 Q32768
+    rows would hold 32 GiB of the job's memory; in blocks, a buffer of one block's size (2 GiB at most there)."""
+    if isinstance(X, cp.ndarray):
+        return cp.asarray(X, dtype=cp.float64)
+    out = cp.empty(X.shape)
+    for i in range(0, len(X), rows):
+        out[i : i + rows] = cp.asarray(X[i : i + rows], dtype=cp.float64)
+    return out
+
+
 def kernel_full_gpu(X, depth=4, sb2=SB2, panel_width=2048, rows=8192):
     """The NTK matrix K[a, a'] = K(x_a, x_a') of the n events X, as one n x n float64 cupy array in Fortran order.
 
     Inputs:
-    X: the n events, standardized, one per row: a float64 cupy array (n, n0).
+    X: the n events, standardized, one per row: a float64 cupy array (n, n0), or a float64 numpy array, which stays on
+        the host and is copied to the GPU one block of rows at a time (spectrum.reduce_gpu, for features too large to
+        sit on the GPU beside K); the same entries either way.
     depth, sb2: the number of hidden layers and the bias variance (ntk_gpu).
     panel_width, rows: the block of K computed per ntk_gpu call, as in kernel_panels_gpu; memory and speed, not results.
 
@@ -139,9 +156,10 @@ def kernel_full_gpu(X, depth=4, sb2=SB2, panel_width=2048, rows=8192):
     K = cp.empty((n, n), order="F")
     for k0 in range(0, n, panel_width):
         b = min(panel_width, n - k0)  # this panel's columns: events k0, ..., k0 + b - 1
+        X_cols = cp.asarray(X[k0 : k0 + b])  # cp.asarray: a copy to the GPU for a numpy X, the same array for a cupy one
         for r in range(k0, n, rows):
             # the block's row i is event r + i and its column c is event k0 + c: the same event when c = i + (r - k0),
             # which ntk_gpu's offset marks (angle exactly 0); None for blocks below the panel's top square
             offset = r - k0 if r - k0 < b else None
-            K[r : r + rows, k0 : k0 + b] = ntk_gpu(X[r : r + rows], X[k0 : k0 + b], depth, sb2=sb2, offset=offset)
+            K[r : r + rows, k0 : k0 + b] = ntk_gpu(cp.asarray(X[r : r + rows]), X_cols, depth, sb2=sb2, offset=offset)
     return K
