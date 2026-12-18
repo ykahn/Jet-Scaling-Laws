@@ -14,6 +14,7 @@ weight is >= t; the distance from A to that neighbour is the radius omega_A(t). 
 and the reconstructed NTK spectrum is lambda_k = C t at the mode k = N_sp(t), with C a constant the rule does not fix.
 
 Usage: out = local_spheres(X); out["t"], out["omega_bar"], out["N_sp"] and out["d_eff"] are arrays of T_POINTS values.
+local_spheres(X, t) computes them at given weights t instead (for instance the same t for two event sets).
 Checked against a direct implementation that holds and sorts the full n x n distance matrix, and matches.
 """
 
@@ -70,13 +71,15 @@ def t_grid(X):
     return np.geomspace(np.median(r_small) * T_MIN_EVENTS / n, r_far.min(), T_POINTS)
 
 
-def local_spheres(X):
-    """The local sphere count of the n events of X, at the T_POINTS weights t of t_grid.
+def local_spheres(X, t=None):
+    """The local sphere count of the n events of X, at the weights t (by default the T_POINTS weights of t_grid).
 
     Inputs:
     X: the n events, one per row, already standardized: an array (n, n0), n >= T_MIN_EVENTS; it is used as float64.
+    t: the weights, K >= 2 of them, increasing, none above the largest of t_grid(X) (every event needs a ball of
+        weight >= t): an array (K,); None (the default) for t_grid(X).
 
-    Output: a dict of float64 arrays (T_POINTS,), all at the same weights t:
+    Output: a dict of float64 arrays (K,), all at the same weights t:
     t: the weights t, increasing.
     omega_bar: the mean radius omega_bar(t) of the balls.
     N_sp: the number of balls N_sp(t); the reconstructed spectrum is lambda = C t at the mode k = N_sp.
@@ -84,12 +87,12 @@ def local_spheres(X):
     """
     X = np.asarray(X, dtype=np.float64)
     n = len(X)
-    t = t_grid(X)
+    t = t_grid(X) if t is None else np.asarray(t, dtype=np.float64)
     # n_A[j] = (j + 1) / n: the fraction of the events in the ball that reaches A's j-th nearest event (j = 0 is A),
     # the same for every A
     n_A = np.arange(1, n + 1) / n
 
-    omega_sum, inverse_n_sum = np.zeros(T_POINTS), np.zeros(T_POINTS)  # sums over A of omega_A(t), 1 / n_A(omega_A(t))
+    omega_sum, inverse_n_sum = np.zeros(len(t)), np.zeros(len(t))  # sums over A of omega_A(t), 1 / n_A(omega_A(t))
     for A in blocks(n):
         r = np.sort(distances(X, A), axis=1)  # r[i, j]: the distance from the event A[i] to its j-th nearest event
         weight = r * n_A  # weight[i, j]: omega n_A(omega) of the ball that reaches neighbour j; it grows with j
