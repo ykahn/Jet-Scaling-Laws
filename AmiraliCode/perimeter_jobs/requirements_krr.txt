@@ -1,0 +1,7 @@
+# The KRR environment, Python 3.12. cupy's package is named after the CUDA version it is built for (cupy-cuda12x for
+# CUDA 12, cupy-cuda13x for CUDA 13); the extra [ctk] installs the CUDA runtime libraries with it, so that no CUDA
+# module is needed. Where the cluster's own CUDA module is to be used, drop the [ctk] and take the package that
+# matches the module.
+numpy==2.5.3
+scipy==1.18.1
+cupy-cuda12x[ctk]==14.1.0

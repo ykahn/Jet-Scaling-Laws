@@ -1,0 +1,5 @@
+# The networks' environment, Python 3.12: torch with CUDA (the reference networks were trained with torch 2.14.1).
+# The default wheel of torch 2.14.1 is built for CUDA 13. If the GPU node's driver is too old for it, torch finds no
+# GPU (the test says so): install the same torch from PyTorch's wheel index for the CUDA version the driver supports.
+numpy==2.5.3
+torch==2.14.1

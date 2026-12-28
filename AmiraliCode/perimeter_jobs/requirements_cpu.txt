@@ -1,0 +1,6 @@
+# The CPU environment (events, features, labels, the networks' event files, the summaries), Python 3.12.
+# The versions are those the reference results were made with; pythia8mc must be this one.
+numpy==2.5.3
+scipy==1.18.1
+pythia8mc==8.317.2
+matplotlib
