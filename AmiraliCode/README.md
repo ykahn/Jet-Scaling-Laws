@@ -6,7 +6,8 @@ alpha_s and quark masses of the Pythia events, M, the feature set, the network's
 feature vectors are normalized (`normalize`: none, 1 or sqrt(n0)) and its bias variance (`sb2`). The targets are not
 part of the key: a run computes any of thrust, C-parameter, sphericity (labelled targets, `targets.py`) and K-random
 (`--targets`; all four by default), all of them from one eigensolve per sample and one Cholesky factorization per KRR
-draw, each into its own folder. Everything else is what it calls.
+draw, each into its own folder. Everything else is what it calls. The finite-width networks trained on a key's
+events have their own steps, `nn_pipeline.py`: "The networks", below.
 
 ## The call tree
 
@@ -66,13 +67,13 @@ KRR_final_loss_fn (L(P') and its SEM over the draws).
 | `split_krr_layout.py` | splits the KRR files of the layout before 2026-12-16 (every target in one file, in the folder of the key's old `target` field) into one file per target (`--yes` to act; a dry run without it) |
 | `ETC/LEGACY_ntk_cpu.py`, `ETC/LEGACY_krr_cpu.py` | the CPU NTK, spectrum and KRR on the old event layout; nothing live imports them (`ntk_gpu` = `ntk` bit for bit; the GPU KRR = the CPU KRR to rounding) |
 | `ETC/LEGACY_spectrum_krylov.py` | the block-Krylov top-N/30 spectrum, the CPU full spectrum and the tails from eigenvectors, with their pipeline steps, as they ran until 2026-12-12; a record, not imported by anything |
-| `jobs/` | the sbatch files (`events`, `features`, `spectra`, `krr`, `clean`), the key they pass (`key.sh`), the environments of each cluster (`<cluster>_env.sh`, `<cluster>_gpu_env.sh`), and `run_key.sh`, which submits one key's whole chain |
+| `jobs/` | the sbatch files (`events`, `features`, `spectra`, `krr`, `clean`), the key they pass (`key.sh`), the environments of each cluster (`<cluster>_env.sh`, `<cluster>_gpu_env.sh`), and `run_key.sh`, which submits one key's whole chain; the networks' job files are in "The networks" |
 | `ETC/` | the LEGACY files and the experiments as they were run (SEM_Experimentation, Richardson_Exploration, the whitened-ridge notebooks, the old spectrum-plot notebook `NTK_spectrum_plots.ipynb`). Records: their imports point at the old layout, and they do not run as they are |
 | `plots/ntk_r_krr.py` | the figures of a key: the departure figure (k* and the trusted ranges), then one panel each: the NTK spectrum (with and without its fit) and a(k), up to their trusted ranges, and the two side by side, the r plot and r(k) per target, the KRR learning curve and γ(P'), the local exponents of the three laws on one axis, the two uncertainties of each local exponent; the exponent tables; `save_all` |
 | `plots/style.py` | the figures' look: printed size, colours, the banded legend handle; `save` (a figure to `pdf/`, `png/` and `by-plot-type/`) |
 | `plots/pdf/`, `plots/png/` | the saved figures, the exponent tables among them (one tree of PDFs, the same tree of PNGs): `NTK-r-KRR/<event name>/M<M>_<features>_<kernel>_L<depth>/{NTK, r/<target>, KRR, exponents, misc}/` |
 | `plots/by-plot-type/` | the same PNGs, one folder per plot type (`ntk-spectrum/`, `ntk-departure-4-panels/`, `r-plot-thrust/`, …; `PLOT_TYPES` in `plots/ntk_r_krr.py`), each file named `<event name>__<key folder>.png`, to compare one figure across keys |
-| `plots/<narrative>/` | a narrative's own figures, .pdf and .png side by side, outside the folders above: `plots/GaussianAndCov/<event name>/<key>/` (`plots/ntk_vs_gaussians.py`) |
+| `plots/<narrative>/` | a narrative's own figures, .pdf and .png side by side, outside the folders above: `plots/GaussianAndCov/<event name>/<key>/` (`plots/ntk_vs_gaussians.py`), `plots/NN/<event name>/<key and network>/<target>/` (`plots/nn.py`) |
 | `notebooks/NTK-r-KRR.ipynb` | the same figures for a list of keys, with fit windows chosen live, and a table of the exponents |
 
 A job: `python pipeline.py --steps spectra --process Zqq --ecm 91.188 --alpha-s 0.1365 --alpha-s-running --massive --M 3
@@ -119,6 +120,71 @@ len(P_array))), `P_array` (the checkpoints), `seconds`, `replaced` (the degenera
 `L_K-random`, in the folder of the key's `target` field (`thrust` or `none`); `split_krr_layout.py` splits those. `krr_gpu` itself returns `P_array`, `P_array_coarse`, `rho`,
 `L_<target>`, `SEM_L_<target>` and, with `skip_e2=False`, `e2_<target>`.
 
+## The networks
+
+`nn_pipeline.py`, beside `pipeline.py`, trains finite-width networks on a key's events, so that their learning curves
+can be laid on the key's KRR curves. The key must have `--normalize 1 --sb2 0`: then the networks' infinite-width
+kernel is the key's KRR kernel. A network is a ReLU network f of the key's depth, `WIDTH` units per hidden layer and
+no biases. It is trained on a labelled target through the model g = alpha (f − f₀), f₀ being f at its start, by
+full-batch gradient descent with momentum (heavy ball), until a stopping rule ends the training; the network is then
+*taken* at one of its recorded steps (a fixed grid of steps, `nn_gpu.recorded_steps`): its test predictions at that
+step are its result. The rule stops a network early, on its loss on validation events, or at the rounding floor of
+its training loss; the KRR it is compared with is the fit without a ridge. The definitions are in the module
+docstrings: the network, the model and the training in `nn_gpu.py`, the rule in `nn_stop.py`, the events, alpha and
+the files in `nn_pipeline.py`.
+
+The events: network draw d trains on the first P training rows of KRR draw d (of the set with 10⁵ training events per
+draw) and is tested on that draw's test rows, so a draw's networks and its KRR fit see the same events, except where
+the KRR step replaced a degenerate training event (the KRR file's `replaced`). The stopping rule reads its loss on
+the training rows of KRR draw 10 + d, the validation events.
+
+```
+nn_pipeline.py --steps events <key flags>             save_events: one file per network draw, cut from the key's features and targets (so before the clean step, which removes the features)
+nn_pipeline.py --steps train <key flags> --targets thrust --draws 0 --nets 0-9 --sizes 1 2 3 …     train_networks: one file per network
+└─ nn_gpu.train(theta0, X, y, Xt, yt, alpha, s, fast, Xv, yv)   one network, with the learning rate s P / mu_max, until the rule takes it
+   ├─ ntk, signals                                    the network's own kernel on the training events, whose top eigenvalue is mu_max (above 10⁴ events by power iteration: mu_max, top_eigenvalue)
+   ├─ Linearized                                      the network's linearized model under the same optimizer (up to 10⁴ events)
+   ├─ loss_and_grad → f or f_fast                     64-bit below P = 1000; from there the matrix products in 32-bit, each from three products in the GPU's fast TF32 mode (MM3)
+   └─ nn_stop.stop → noise_floor_step, improved       the stopping rule on the curves so far, at every recorded step ≥ 10⁴
+nn_pipeline.py --steps summary <key flags>            save_summary: per target, the stops and test errors of its networks, and the test error of each draw's averaged prediction
+plots/nn.py <key flags> [--training]                  the figures → plots/NN/<ev>/M<M>_<features>_<network>/<target>/ (the learning curves need the key's KRR file of the set with 10⁵ training events)
+```
+
+| file | holds |
+|---|---|
+| `nn_gpu.py` | one network's training (torch): `train`, `loss_and_grad`, `Linearized`, `momentum_at`, `recorded_steps`; the kernel's top eigenvalue without the matrix (`mu_max`, `top_eigenvalue`, `kernel_times`, `layer_signals`); the network's kernel (`ntk`, `signals`); the fast products (`f_fast`, `MM3`, `mm3_parts`, `split`); the network (`f`, `dense`, `init_theta`); `selftest` |
+| `nn_stop.py` | the stopping rule: `stop`, `noise_floor_step`, `improved`, `compared_with`; `selftest` |
+| `nn_pipeline.py` | the steps `save_events`, `train_networks`, `save_summary` (`summary`); the networks' settings (`WIDTH`, `ALPHA_0`, `S`, the sizes, the draws and the networks per draw); the paths (`nn_folder`, `events_file`, `network_file`); the command line |
+| `plots/nn.py` | the networks' figures: the gap to the linearized model and the kernel's movement against P, the learning curves next to KRR's, and with `--training` the training curves of each size |
+| `jobs/nn_events.sbatch` | the events job (CPU) |
+| `jobs/nn_worker.sbatch`, `jobs/nn_tasks.py`, `jobs/nn_release_stale.sh` | the workers: jobs with one GPU each, all alike, that take the lines of a task file in its order, each line a `--steps train` call, run by a trainer, a process of the job (`nn_tasks.py` writes the file). A job that reaches its time limit gives its line back, and the line's unfinished network resumes from its checkpoint in a later job. A line whose trainer fails is recorded and left alone. `nn_release_stale.sh` frees the lines of jobs that died |
+| `jobs/<cluster>_nn_env.sh` | a cluster's Python environment with torch and numpy, for the two jobs: `trillium_nn_env.sh` is the one there is; another cluster needs its own (the key's own chain uses `<cluster>_env.sh` and `<cluster>_gpu_env.sh`) |
+
+```
+NN/<ev>/M3/efpV3D20/norm1_sb0_L4_W2048_alpha16_s1.5/                 <network>: the kernel name, the depth, WIDTH, ALPHA_0, S
+    optimizationSchedule.txt                                           how the folder's networks are trained and stopped
+    events/draw<d>.npz                                                 the training, test and validation events of draw d, standardized and normalized, with their labels
+    <target>/networks/P<P>_draw<d>_net<e>.npz                          network e of draw d on P events (seed 10 d + e): its stop, its test predictions there, its curves
+    <target>/summary.npz                                               per P, draw and network: the stop and the test error; per P and draw: the test error of the averaged prediction
+NN/queue/<task file's name>/{claims,done,failed}/<line>                the workers' record of a task file's lines (and `tasks`, their copy of the file)
+logs/nn/<task file's name>/line<line>.out                              the log of a line's trainers
+```
+
+A run on a cluster, from `jobs/` (with `../data/logs` made, as `run_key.sh` makes it):
+
+1. The key's own chain first, with the three labelled targets among its `--targets` (the events step reads their
+   label files, and the learning-curve figures the target's KRR file). Its clean job must wait until step 2 is done:
+   `run_key.sh` submits it with the chain, so hold it (`scontrol hold <job>`), and release it afterwards.
+2. The events, once per key: `sbatch nn_events.sbatch <key flags>` (with `--p-max 100000` after the flags if sizes
+   above 10⁴ will be trained).
+3. The task file, under a name of its own for each set of runs (its queue is named after it):
+   `python nn_tasks.py --targets thrust --keys "<key flags>" > tasks_thrust.txt`.
+4. The workers: `sbatch --array=1-20 nn_worker.sbatch tasks_thrust.txt`, any number of jobs of any length, also while
+   others run. A line whose trainer fails is recorded in `failed/` and left alone; delete that file to have it taken
+   again. After jobs died without Slurm's signal: `bash nn_release_stale.sh tasks_thrust.txt`.
+5. At any time, also while the workers run, from `AmiraliCode/`: `python nn_pipeline.py --steps summary <key flags>`
+   (numpy) and `python plots/nn.py <key flags>` (matplotlib).
+
 ## Symbols
 
 Overloaded letters, and the names used throughout:
@@ -132,7 +198,7 @@ Overloaded letters, and the names used throughout:
 | `P`, `P'` | the training events of a KRR draw, and a checkpoint (a training size where the loss is read) |
 | `rows` | a slice of the row table (keys, pipeline); in the GPU functions, the rows of a block computed at once; in `krr_gpu` the positions of the coarse checkpoints in `P_array`; in the EFP code the events per slice |
 | `rho` | rho_a = L_aa² / K(x_a, x_a): how much training event a adds to the events before it (1 new, 0 repeat) |
-| `EPS` | 2⁻⁵³, float64 rounding |
+| `EPS` | 2⁻⁵³, float64 rounding; in `nn_stop.py` the 1% by which the stopping loss must improve |
 | `SW2`, `SB2`, `sb2` | the network's weight variance σ_w² = 2 (fixed) and bias variance σ_b²; `SB2` = 0.1 is the default, the key's `sb2` is what a run uses |
 | `n0` | the number of features; a key's `normalize` "sqrt_n0" scales each standardized feature vector to the norm √n0 |
 | `T(k)`, `p_k` | a target's tail Σ_{j≥k} p_j and its power in mode k; for K-random p_k = λ_k |
@@ -142,6 +208,12 @@ Overloaded letters, and the names used throughout:
 | `k*`, `trusted_range(key)` | k*: the mode from which the Richardson estimate at N_SMALL = NTK_SIZES[1] departs from the one at N_BIG = NTK_SIZES[0] (`post_processing.departure`: its deviation's moving average stays beyond 2 SEMs for a factor 2 in k); the trusted range at N_BIG is (N_BIG / N_SMALL) k*, one for the spectrum λ_k and one for the local exponent a(k); the figures of the spectra, the tails and the local exponents stop there |
 | `T`, `Q`, `d`, `e` | the tridiagonal form K = Q T Qᵀ of the kernel matrix (`sytrd_gpu`): `d` its diagonal, `e` its off-diagonal; Q is kept only as Householder reflectors |
 | `z_j`, `u_j` | the eigenvectors of T and of K, u_j = Q z_j; the powers use u_j · y = z_j · (Qᵀ y) |
+| `alpha`, `ALPHA_0` | in the networks' files: the scale of the model g = alpha (f − f₀), alpha = `ALPHA_0` sd(target) / √(2/n0) (`nn_pipeline.alpha_of`); not the spectrum's exponent α |
+| `theta`, `theta0`, `f`, `g` | a network's weights, and those at its start; the network and the model g = alpha (f − f₀) (`nn_gpu.py`) |
+| `d`, `e` (networks) | a network draw (0 … 9, the KRR draw whose events it uses) and a network of that draw (seed 10 d + e); not the tridiagonal's `d`, `e` |
+| `s`, `S`, `mu_max` | the networks' learning rate is s P / mu_max, s = `S`, mu_max the top eigenvalue of g's kernel at the start on the training events (saved as `mu`); in a spectrum's file name `_s<s>` is the sample |
+| `V`, taken | a network's stopping loss, its MSE on the validation events, and the word for the recorded step whose test predictions are the network's result (`nn_stop.py`); in the EFP code V is the number of vertices |
+| `gap`, `kernel_move` | of a network at a recorded step: the mean squared difference between it and its linearized model on the test events over its test MSE; and the relative change of its own kernel on 1000 test events since the start |
 
 ## Comments
 
